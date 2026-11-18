@@ -37,6 +37,8 @@ class Store {
     return moved;
   }
 
+  theme() { return this.db.prepare("SELECT value FROM meta WHERE key='theme'").get()?.value || 'light'; }
+
   stats() {
     const byType = Object.fromEntries(this.db.prepare('SELECT type,COUNT(*) n FROM items GROUP BY type').all().map((r) => [r.type, r.n]));
     let dbBytes = 0; try { dbBytes = fs.statSync(this.file).size; } catch { /* not yet created */ }

@@ -12,13 +12,14 @@ function paginate(list, grid) {
   const next = () => { list.slice(shown, shown + PAGE).forEach((it) => grid.append(cardEl(it))); shown += PAGE; if (state.query) highlight(grid, state.query); };
   next();
   if (shown >= list.length) return;
-  moreObs = new IntersectionObserver((entries) => {
-    if (!entries.some((e) => e.isIntersecting)) return;
-    next();
-    if (shown >= list.length) { moreObs.disconnect(); return; }
-    moreObs.unobserve(sentinel); moreObs.observe(sentinel); // still on screen? then load another page
-  }, { rootMargin: '900px' });
-  moreObs.observe(sentinel);
+  // Two triggers, so loading never depends on just one of them: the browser's visibility observer and the scroll event.
+  const nearEnd = () => sentinel.getBoundingClientRect().top < innerHeight + 900;
+  const stop = () => { io.disconnect(); removeEventListener('scroll', fill); };
+  const fill = () => { while (shown < list.length && nearEnd()) next(); if (shown >= list.length) stop(); };
+  const io = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) fill(); }, { rootMargin: '900px' });
+  moreObs = { disconnect: stop };
+  io.observe(sentinel); addEventListener('scroll', fill, { passive: true });
+  fill();
 }
 
 /* =====================================================================

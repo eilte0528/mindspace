@@ -521,7 +521,7 @@ async function openSettings() {
 /* ---------- input handling ---------- */
 const isUrl = (s) => /^https?:\/\/\S+$/i.test(s.trim());
 document.addEventListener('paste', (e) => {
-  if (e.target.closest('input,textarea')) return;
+  if (e.target.closest?.('input,textarea')) return;
   const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
   if (files.length) return files.forEach(saveImage);
   const t = e.clipboardData?.getData('text') || '';
@@ -552,7 +552,7 @@ const search = $('#search');
 search.oninput = () => { state.query = search.value; render(); };
 search.onkeydown = (e) => { if (e.key === 'Enter' && isUrl(search.value)) { saveUrl(search.value.trim()); search.value = ''; state.query = ''; } };
 addEventListener('keydown', (e) => {
-  const typing = e.target.closest('input,textarea');
+  const typing = e.target.closest?.('input,textarea');
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') { e.preventDefault(); dailyNote(); return; }
   if (e.key === 'Escape') { if (!$('#overlay').hidden) closeModal(); else if (state.select) setSelectMode(false); else search.blur(); }

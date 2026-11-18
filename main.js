@@ -8,6 +8,10 @@ const { Store } = require('./store');
 const { Media, EXT, MIME } = require('./media');
 const { scan } = require('./importers');
 
+// Windows can wrongly judge a frameless window as covered and stop painting it (lists stop loading, updates freeze).
+// Turning that check off keeps the window live whenever it is on screen.
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+
 // Images live as files on disk and are served to the UI through this private scheme.
 protocol.registerSchemesAsPrivileged([{ scheme: 'mind-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 
@@ -17,13 +21,16 @@ let store, media;
 const dataDir = () => path.join(app.getPath('documents'), 'Mindspace');
 const dbFile = () => path.join(dataDir(), 'mindspace.db');
 
+// Window controls and background follow the saved theme from the very first frame (no light flash in dark mode).
+const themeColors = (dark) => (dark ? { color: '#111214', symbolColor: '#f3f3f4' } : { color: '#F9FAFC', symbolColor: '#000000' });
 function createWindow() {
+  let dark = false; try { dark = store.theme() === 'dark'; } catch { /* first run */ }
   const win = new BrowserWindow({
     width: 1280, height: 860, minWidth: 760, minHeight: 520,
-    backgroundColor: '#F9FAFC', title: 'Mindspace', autoHideMenuBar: true,
+    backgroundColor: dark ? '#111214' : '#F9FAFC', title: 'Mindspace', autoHideMenuBar: true,
     icon: path.join(__dirname, 'build', 'icon.ico'),
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#F9FAFC', symbolColor: '#000000', height: 40 },
+    titleBarOverlay: { ...themeColors(dark), height: 40 },
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
   });
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
@@ -37,6 +44,7 @@ ipcMain.handle('db:reveal', () => { shell.showItemInFolder(dbFile()); return tru
 ipcMain.handle('open:external', (_e, url) => /^https?:\/\//.test(url) && shell.openExternal(url));
 ipcMain.handle('theme:set', (_e, mode) => {
   nativeTheme.themeSource = mode;
+  try { mainWin()?.setTitleBarOverlay({ ...themeColors(mode === 'dark'), height: 40 }); } catch { /* overlay not available on this platform */ }
   return true;
 });
 
@@ -65,6 +73,13 @@ async function cacheImage(url) {
 ipcMain.handle('web:fetch', async (_e, url) => {
   try {
     const res = await net.fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 Mindspace/1.0' } });
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` }; // never save an error page's text as if it were the link
+    const ctype = (res.headers.get('content-type') || '').toLowerCase();
+    if (ctype && !/html|xml/.test(ctype)) { // PDFs, images and other files: use a clean title instead of reading binary as text
+      const host = new URL(url).hostname.replace(/^www\./, '');
+      let name = ''; try { name = decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() || ''); } catch { /* keep host */ }
+      return { ok: true, title: name || host, image: ctype.startsWith('image/') ? await cacheImage(url) : '', description: '', site: host, type: '', article: '', product: false };
+    }
     const html = (await res.text()).slice(0, 2_000_000);
     const title = meta(html, 'og:title', 'twitter:title') || decode((html.match(/<title[^>]*>([^<]*)/i) || [])[1] || '').trim();
     let image = meta(html, 'og:image', 'twitter:image');
@@ -205,10 +220,11 @@ function startServices() {
 
 // One Mindspace at a time: a second launch just brings the first window forward
 // (two instances would fight over the database and the extension port).
-if (!app.requestSingleInstanceLock()) app.quit();
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) app.quit();
 app.on('second-instance', () => { const w = mainWin(); if (w) { if (w.isMinimized()) w.restore(); w.focus(); } });
 
-app.whenReady().then(() => {
+if (gotLock) app.whenReady().then(() => { // a second copy must not open the database or create a window while it quits
   media = new Media(path.join(dataDir(), 'media'));
   protocol.handle('mind-media', (req) => {
     const file = media.path(decodeURIComponent(new URL(req.url).pathname.replace(/^\//, '')));

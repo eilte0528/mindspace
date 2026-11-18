@@ -278,3 +278,10 @@ body.selecting #toast{bottom:92px}
 .codebar .copy:hover{background:var(--accent);color:#fff}
 .codeblock{margin:0;padding:12px 14px;font:400 12.5px/1.55 ui-monospace,"Cascadia Code",Consolas,monospace;white-space:pre;overflow-x:auto;color:#e8e8ea}
 .modal textarea.mono{font:400 15px/1.65 ui-monospace,"Cascadia Code",Consolas,monospace;white-space:pre;overflow-x:auto}
+
+/* ---------- narrow windows: the top bar shrinks instead of pushing buttons off-screen ---------- */
+#nav{flex-shrink:1;min-width:120px;overflow-x:auto;scrollbar-width:none}
+#nav::-webkit-scrollbar{display:none}
+#searchwrap{min-width:110px;flex-shrink:1}
+#actions{flex-shrink:0}
+@media(max-width:1000px){#top{gap:10px;padding-left:16px;padding-right:150px}#nav button{padding:6px 10px}#actions{gap:6px}}
