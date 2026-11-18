@@ -4,7 +4,29 @@
   const ICON = 'data:image/svg+xml;utf8,' + encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><circle cx="24" cy="24" r="24" fill="#1a1a1a"/><path d="M24 11l3.2 8.8L36 23l-8.8 3.2L24 35l-3.2-8.8L12 23l8.8-3.2z" fill="#f5c451"/></svg>');
 
+  // The link shown in the Share popup is the video you actually shared (it can differ from the page you are on, e.g. a thumbnail in the feed).
+  function cleanYoutube(raw) {
+    try {
+      const u = new URL(raw);
+      if (u.hostname === 'youtu.be') return u.pathname.length > 1 ? `https://www.youtube.com/watch?v=${u.pathname.slice(1)}` : '';
+      if (/youtube\.com$/.test(u.hostname)) {
+        if (u.pathname === '/watch' && u.searchParams.get('v')) return `https://www.youtube.com/watch?v=${u.searchParams.get('v')}`;
+        if (/^\/(shorts|live)\//.test(u.pathname)) return `https://www.youtube.com${u.pathname}`;
+        if (u.pathname === '/playlist' && u.searchParams.get('list')) return `https://www.youtube.com/playlist?list=${u.searchParams.get('list')}`;
+      }
+    } catch { /* not a link */ }
+    return '';
+  }
+  function sharedUrl() {
+    for (const i of document.querySelectorAll('ytd-unified-share-panel-renderer input, yt-copy-link-renderer input, yt-share-panel-view-model input, tp-yt-paper-dialog input')) {
+      const u = cleanYoutube(i.value || '');
+      if (u) return u;
+    }
+    return '';
+  }
   function videoUrl() {
+    const shared = sharedUrl();
+    if (shared) return shared;
     const v = new URL(location.href);
     if (v.pathname === '/watch' && v.searchParams.get('v')) return `https://www.youtube.com/watch?v=${v.searchParams.get('v')}`;
     if (v.pathname.startsWith('/shorts/')) return `https://www.youtube.com${v.pathname}`;
@@ -21,7 +43,9 @@
 
   function send(el) {
     const url = videoUrl();
-    const title = (document.title || '').replace(/^\(\d+\)\s*/, '').replace(/ - YouTube$/, '');
+    const fromPopup = !!sharedUrl(); // the page title belongs to the page, not necessarily the shared video: let Mindspace read the title itself
+    const onThisPage = /\/(watch|shorts)/.test(location.pathname) && url.includes(new URL(location.href).searchParams.get('v') || location.pathname);
+    const title = (!fromPopup || onThisPage) && !/^\/?$/.test(location.pathname) ? (document.title || '').replace(/^\(\d+\)\s*/, '').replace(/ - YouTube$/, '') : '';
     try {
       chrome.runtime.sendMessage({ type: 'save', url, title }, (r) => {
         const ok = r && r.ok;
