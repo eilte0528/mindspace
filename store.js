@@ -7,14 +7,40 @@ const path = require('path');
 const KEEP_BACKUPS = 14;
 
 class Store {
-  constructor(dir, legacyJson) {
+  constructor(dir, legacyJson, media) {
+    this.media = media;
     this.dir = dir;
     this.file = path.join(dir, 'mindspace.db');
     this.backupDir = path.join(dir, 'backups');
     fs.mkdirSync(this.backupDir, { recursive: true });
     this.db = this.open();
     this.migrateLegacy(legacyJson);
+    this.migrateMedia();
     this.backup();
+  }
+
+  // Images used to be stored inline as base64 text. Move them to files so the database stays small and fast
+  // however many images you save. Files are written first, so a crash can never lose a picture.
+  migrateMedia() {
+    if (!this.media) return 0;
+    const rows = this.db.prepare(`SELECT id,data FROM items WHERE data LIKE '%"image":"data:%'`).all();
+    if (!rows.length) return 0;
+    const update = this.db.prepare('UPDATE items SET data=? WHERE id=?'); let moved = 0;
+    this.db.exec('BEGIN');
+    try {
+      for (const r of rows) {
+        const it = JSON.parse(r.data), url = this.media.putDataUrl(it.image);
+        if (url) { it.image = url; update.run(JSON.stringify(it), r.id); moved++; }
+      }
+      this.db.exec('COMMIT');
+    } catch (e) { this.db.exec('ROLLBACK'); }
+    return moved;
+  }
+
+  stats() {
+    const byType = Object.fromEntries(this.db.prepare('SELECT type,COUNT(*) n FROM items GROUP BY type').all().map((r) => [r.type, r.n]));
+    let dbBytes = 0; try { dbBytes = fs.statSync(this.file).size; } catch { /* not yet created */ }
+    return { byType, total: Object.values(byType).reduce((a, b) => a + b, 0), dbBytes, media: this.media ? this.media.stats() : { files: 0, bytes: 0 } };
   }
 
   open() {
@@ -70,7 +96,10 @@ class Store {
     try {
       const up = db.prepare(`INSERT INTO items(id,type,created,updated,pinned,data) VALUES(?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET type=excluded.type, created=excluded.created, updated=excluded.updated, pinned=excluded.pinned, data=excluded.data`);
-      for (const it of upsert) up.run(it.id, it.type, it.created, it.updated || it.created, it.pinned ? 1 : 0, JSON.stringify(it));
+      for (const it of upsert) {
+        if (this.media && typeof it.image === 'string' && it.image.startsWith('data:')) it.image = this.media.putDataUrl(it.image) || it.image;
+        up.run(it.id, it.type, it.created, it.updated || it.created, it.pinned ? 1 : 0, JSON.stringify(it));
+      }
       const del = db.prepare('DELETE FROM items WHERE id=?');
       for (const id of remove) del.run(id);
       if (deleted) {

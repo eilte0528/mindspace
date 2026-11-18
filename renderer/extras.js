@@ -274,6 +274,9 @@ function openExplore(btn) {
     ['☀', 'Mind weather', 'Your streaks, rhythm and themes', go({ view: 'insights' })],
     ['⏳', 'Seal a time capsule', 'Write to your future self', newCapsule],
     ['✎', 'Focus Room', 'Distraction-free writing with ambient sound', () => openFocusRoom(saveNote('', ''))],
+    ['☑', 'Tasks', 'Every checkbox from every note, in one list', go({ view: 'tasks' })],
+    ['☼', "Today's note", 'A fresh daily page with a to-do list (Ctrl+D)', dailyNote],
+    ['⇩', 'Import…', 'Browser bookmarks, notes and image folders', () => runImport('files')],
     ['⇪', 'Export view as a web page', 'Share a Space, tag or search', exportPage]];
   const m = el('div', { id: 'more' }, rows.map(([ic, l, d, fn]) => el('div', { className: 'more-row', onclick: () => { m.remove(); fn(); } }, el('span', { className: 'ic' }, ic), el('div', {}, el('b', {}, l), el('small', {}, d)))));
   const r = btn.getBoundingClientRect(); m.style.top = `${r.bottom + 8}px`; m.style.right = `${Math.max(12, innerWidth - r.right)}px`;

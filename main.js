@@ -1,14 +1,19 @@
-const { app, BrowserWindow, ipcMain, net, shell, nativeTheme, dialog, globalShortcut, clipboard, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, net, shell, nativeTheme, dialog, globalShortcut, clipboard, safeStorage, protocol } = require('electron');
 const http = require('http');
 const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
 
 const { Store } = require('./store');
+const { Media, EXT, MIME } = require('./media');
+const { scan } = require('./importers');
+
+// Images live as files on disk and are served to the UI through this private scheme.
+protocol.registerSchemesAsPrivileged([{ scheme: 'mind-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 
 // Your data lives in Documents\Mindspace\mindspace.db, outside the app folder,
 // so updating, moving or reinstalling the app never touches it.
-let store;
+let store, media;
 const dataDir = () => path.join(app.getPath('documents'), 'Mindspace');
 const dbFile = () => path.join(dataDir(), 'mindspace.db');
 
@@ -45,6 +50,17 @@ const meta = (html, ...names) => {
 };
 const decode = (s) => s.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ');
 
+// Keep a permanent local copy of a link's thumbnail so it never rots when the website changes.
+async function cacheImage(url) {
+  try {
+    const r = await net.fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 Mindspace/1.0' } });
+    const type = (r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (!r.ok || !EXT[type]) return url;
+    const buf = Buffer.from(await r.arrayBuffer());
+    return buf.length > 0 && buf.length < 40e6 ? media.put(buf, EXT[type]) : url;
+  } catch { return url; }
+}
+
 // Fetch a URL, extract metadata + a clutter-free reader text (the "smart bookmark" pipeline).
 ipcMain.handle('web:fetch', async (_e, url) => {
   try {
@@ -53,6 +69,7 @@ ipcMain.handle('web:fetch', async (_e, url) => {
     const title = meta(html, 'og:title', 'twitter:title') || decode((html.match(/<title[^>]*>([^<]*)/i) || [])[1] || '').trim();
     let image = meta(html, 'og:image', 'twitter:image');
     if (image) { try { image = new URL(image, url).href; } catch {} }
+    if (image) image = await cacheImage(image);
     const description = meta(html, 'og:description', 'description', 'twitter:description');
     const type = meta(html, 'og:type');
     const site = meta(html, 'og:site_name') || new URL(url).hostname.replace(/^www\./, '');
@@ -101,20 +118,37 @@ ipcMain.handle('sync:choose', async () => {
   return s.syncDir;
 });
 ipcMain.handle('sync:stop', () => { const s = readSettings(); delete s.syncDir; writeSettings(s); return true; });
-ipcMain.handle('sync:pull', () => { try { return JSON.parse(fs.readFileSync(syncPath(), 'utf8')); } catch { return null; } });
+ipcMain.handle('sync:pull', () => {
+  try { media.mirrorFrom(path.join(readSettings().syncDir, 'media')); } catch { /* sync folder offline */ }
+  try { return JSON.parse(fs.readFileSync(syncPath(), 'utf8')); } catch { return null; }
+});
 ipcMain.handle('sync:push', (_e, data) => {
   const p = syncPath(); if (!p) return false;
+  media.mirrorTo(path.join(readSettings().syncDir, 'media')); // pictures first, so other devices never see a dangling reference
   fs.writeFileSync(p + '.tmp', JSON.stringify(data)); fs.renameSync(p + '.tmp', p); return true;
 });
 ipcMain.handle('backup:export', async (_e, data) => {
   const r = await dialog.showSaveDialog({ defaultPath: 'mindspace-backup.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
   if (r.canceled) return false;
-  fs.writeFileSync(r.filePath, JSON.stringify(data, null, 2)); return true;
+  const full = { ...data, items: (data.items || []).map((i) => (i.image ? { ...i, image: media.toDataUrl(i.image) } : i)) }; // self-contained backup
+  fs.writeFileSync(r.filePath, JSON.stringify(full)); return true;
+});
+ipcMain.handle('media:put', (_e, dataUrl) => media.putDataUrl(dataUrl));
+ipcMain.handle('stats:get', () => store.stats());
+ipcMain.handle('import:pick', async (_e, mode) => {
+  const folder = mode === 'folder';
+  const r = await dialog.showOpenDialog({
+    title: folder ? 'Choose a folder of notes, images and bookmarks' : 'Choose bookmarks, notes or images to import',
+    properties: folder ? ['openDirectory'] : ['openFile', 'multiSelections'],
+    filters: folder ? undefined : [{ name: 'Bookmarks, notes and images', extensions: ['html', 'htm', 'md', 'markdown', 'txt', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp'] }],
+  });
+  return r.canceled ? null : scan(r.filePaths, media);
 });
 ipcMain.handle('export:html', async (_e, { html, name }) => {
   const r = await dialog.showSaveDialog({ defaultPath: `${name}.html`, filters: [{ name: 'Web page', extensions: ['html'] }] });
   if (r.canceled) return false;
-  fs.writeFileSync(r.filePath, html); shell.showItemInFolder(r.filePath); return true;
+  // Standalone pages must carry their own pictures, so inline the local image files.
+  fs.writeFileSync(r.filePath, html.replace(/mind-media:\/\/f\/[\w.-]+/g, (u) => media.toDataUrl(u))); shell.showItemInFolder(r.filePath); return true;
 });
 ipcMain.handle('backup:import', async () => {
   const r = await dialog.showOpenDialog({ filters: [{ name: 'JSON', extensions: ['json'] }], properties: ['openFile'] });
@@ -175,7 +209,13 @@ if (!app.requestSingleInstanceLock()) app.quit();
 app.on('second-instance', () => { const w = mainWin(); if (w) { if (w.isMinimized()) w.restore(); w.focus(); } });
 
 app.whenReady().then(() => {
-  store = new Store(dataDir(), path.join(app.getPath('userData'), 'mind.json'));
+  media = new Media(path.join(dataDir(), 'media'));
+  protocol.handle('mind-media', (req) => {
+    const file = media.path(decodeURIComponent(new URL(req.url).pathname.replace(/^\//, '')));
+    if (!file || !fs.existsSync(file)) return new Response('not found', { status: 404 });
+    return new Response(fs.readFileSync(file), { headers: { 'content-type': MIME[path.extname(file).slice(1)] || 'application/octet-stream', 'access-control-allow-origin': '*', 'cache-control': 'max-age=31536000' } });
+  });
+  store = new Store(dataDir(), path.join(app.getPath('userData'), 'mind.json'), media);
   setInterval(() => store.backup(), 6 * 3600 * 1000);
   createWindow(); startServices();
 });

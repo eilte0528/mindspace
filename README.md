@@ -21,6 +21,16 @@ branding or assets.
 - Browser extension (`extension/`) and global quick-save hotkey (`Ctrl+Shift+M`)
 - Daily rolling database backups with automatic recovery
 
+### Built for large libraries
+
+- No limits on notes, quotes, images or links: only your free disk space. Tested with 5,000+ items.
+- Images are stored as files (de-duplicated by content) instead of inside the database; link thumbnails are
+  cached locally so they never disappear; cards load a page at a time
+- **Bulk import** of browser bookmarks (folders become tags), notes (`.md`/`.txt`) and image folders, with
+  background enrichment of imported links
+- **Duplicate guard**: saving a link you already have opens it instead; "Remove duplicate links" cleans up
+- **Tasks hub**: every `- [ ]` checkbox from every note in one list, plus a daily note (`Ctrl+D`)
+
 ### Signature features (the ✦ menu)
 
 - **Constellation:** a force-directed map of how your items connect

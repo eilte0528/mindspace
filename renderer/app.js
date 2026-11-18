@@ -11,13 +11,14 @@ const STOP = new Set('the a an and or of to in on for with is are was be it this
 let db = { items: [], spaces: [], deleted: {}, theme: 'light' };
 let settings = {};
 let graphRaf = 0;
+let moreObs = null;
 let state = { view: 'all', query: '', tag: null, type: null, color: null, space: null };
 const PALETTE = ['#e5484d', '#ff5924', '#f5b72f', '#46a758', '#12a594', '#3e63dd', '#8e4ec6', '#1a1a1a', '#e8e8e8'];
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 
 /* ---------- persistence + change stamping (drives folder sync) ---------- */
 const snap = new Map();
-const sigOf = (it) => { const { updated, seen, ...rest } = it; return JSON.stringify(rest); };
+const sigOf = (it) => { const { updated, seen, article, ...rest } = it; return JSON.stringify(rest); }; // article text never changes after saving, so skip it: keeps saves fast with huge libraries
 const dirty = new Set(); // ids to upsert into the database
 const gone = new Set();  // ids to delete from the database
 function stamp() { db.items.forEach((it) => { const s = sigOf(it); if (snap.get(it.id) !== s) { snap.set(it.id, s); it.updated = Date.now(); dirty.add(it.id); } }); }
@@ -32,7 +33,7 @@ async function flush() {
   try { await window.mind.save(change); } catch (e) { restore(); toast('Could not save. Will retry'); }
 }
 let saveTimer;
-const persist = () => { clearTimeout(saveTimer); saveTimer = setTimeout(async () => { saveTimer = null; await flush(); syncNow(); }, 250); };
+const persist = () => { clearTimeout(saveTimer); saveTimer = setTimeout(async () => { saveTimer = null; await flush(); syncSoon(); }, 250); };
 // Closing the window must never drop the last edit: write synchronously if one is pending.
 addEventListener('beforeunload', () => { if (saveTimer) { clearTimeout(saveTimer); window.mind.saveSync(takeChange().change); } });
 const toast = (msg) => { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), 2400); };
@@ -67,6 +68,7 @@ async function syncNow() {
   } catch { /* offline folder; retry on next tick */ } finally { syncing = false; }
 }
 setInterval(syncNow, 20000);
+let syncTimer; const syncSoon = () => { clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 3000); };
 addEventListener('focus', syncNow);
 
 /* ---------- local, private enrichment ---------- */
@@ -117,6 +119,8 @@ async function enhance(it, quiet) {
 
 /* ---------- saving ---------- */
 async function saveUrl(url) {
+  const dupe = findByUrl(url);
+  if (dupe) { if (dupe.trashed) restoreItem(dupe); render(); toast('Already in your mind'); return openItem(dupe); }
   toast('Saving…');
   const m = await window.mind.fetchPage(url);
   const item = { id: uid(), type: 'link', url, created: Date.now(), pinned: false, title: url, text: '', tags: [], color: null };
@@ -136,8 +140,9 @@ async function saveUrl(url) {
   enhance(item, true);
 }
 async function saveImageData(data, name) {
-  const color = await dominantColor(data);
-  db.items.unshift({ id: uid(), type: 'image', title: name || 'Image', image: data, color, tags: ['image'], created: Date.now(), pinned: false, text: '' });
+  const url = (await window.mind.storeImage(data)) || data; // saved as a file on disk, never inside the database
+  const color = await dominantColor(url);
+  db.items.unshift({ id: uid(), type: 'image', title: name || 'Image', image: url, color, tags: ['image'], created: Date.now(), pinned: false, text: '' });
   persist(); render(); toast('Image saved');
 }
 async function saveImage(file) {
@@ -232,9 +237,10 @@ function mdToHtml(src) {
     .replace(/(^|[^*])\*([^*]+)\*/g, '$1<i>$2</i>').replace(/\[\[(.+?)\]\]/g, '<a data-note="$1">$1</a>')
     .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a data-url="$2">$2</a>');
   let out = '', list = false; const close = () => { if (list) { out += '</ul>'; list = false; } };
-  for (const raw of esc(src).split('\n')) {
+  for (const [li, raw] of esc(src).split('\n').entries()) {
     let m;
     if ((m = raw.match(/^(#{1,3}) (.*)/))) { close(); out += `<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`; }
+    else if ((m = raw.match(/^[-*] \[( |x|X)\] (.*)/))) { if (!list) { out += '<ul>'; list = true; } out += `<li class="task"><input type="checkbox" data-line="${li}"${m[1] === ' ' ? '' : ' checked'}> ${inline(m[2])}</li>`; }
     else if ((m = raw.match(/^[-*] (.*)/))) { if (!list) { out += '<ul>'; list = true; } out += `<li>${inline(m[1])}</li>`; }
     else if ((m = raw.match(/^&gt; ?(.*)/))) { close(); out += `<blockquote>${inline(m[1])}</blockquote>`; }
     else if (!raw.trim()) close();
@@ -291,6 +297,9 @@ function openPalette() {
     { label: 'Constellation', hint: 'explore', run: to({ view: 'graph' }) }, { label: 'Mind weather', hint: 'explore', run: to({ view: 'insights' }) },
     { label: 'Seal a time capsule', hint: 'new', run: newCapsule }, { label: 'Focus Room', hint: 'write', run: () => openFocusRoom(saveNote('', '')) },
     { label: 'Export view as a web page', hint: 'share', run: exportPage },
+    { label: 'Tasks', hint: 'all your to-dos', run: to({ view: 'tasks' }) }, { label: "Today's note", hint: 'Ctrl+D', run: dailyNote },
+    { label: 'Import bookmarks, notes or images…', hint: 'import', run: () => runImport('files') }, { label: 'Import a folder…', hint: 'import', run: () => runImport('folder') },
+    { label: 'Remove duplicate links', hint: 'clean up', run: () => { const n = cleanDuplicates(); toast(n ? `${n} duplicate${n === 1 ? '' : 's'} moved to Trash` : 'No duplicates found'); } },
     { label: 'Settings', hint: 'app', run: openSettings }];
   const compute = () => {
     const q = input.value.trim().toLowerCase(); const words = q.split(/\s+/).filter(Boolean);
@@ -339,13 +348,14 @@ function cardEl(it) {
 }
 
 function render() {
-  cancelAnimationFrame(graphRaf);
+  cancelAnimationFrame(graphRaf); moreObs?.disconnect();
   const grid = $('#grid'); grid.replaceChildren(); grid.style.columns = '';
   document.querySelectorAll('#nav button').forEach((b) => b.classList.toggle('on', b.dataset.view === state.view));
   const f = $('#filters'); f.replaceChildren();
   $('#trashBtn').classList.toggle('on', state.view === 'trash'); renderBulk();
   $('#empty').hidden = live().length > 0 || state.view !== 'all';
 
+  if (state.view === 'tasks') { renderTasks(grid); return; }
   if (state.view === 'graph') { renderGraph(grid); return; }
   if (state.view === 'insights') { renderInsights(grid); return; }
   if (state.view === 'serendipity') {
@@ -377,8 +387,7 @@ function render() {
     f.append(el('span', { className: 'meta', style: 'align-self:center' }, state.color ? 'Closest to your color first' : 'Sorted by color. Pick a color to build a board:'));
     PALETTE.forEach((c) => f.append(el('i', { className: `dot${state.color === c ? ' on' : ''}`, style: `background:${c}`, onclick: () => { state.color = state.color === c ? null : c; syncSwatches(); render(); } })));
   }
-  visible().forEach((it) => grid.append(cardEl(it)));
-  if (state.query) highlight(grid, state.query);
+  paginate(visible(), grid); // cards load a page at a time, so a library of any size stays fast
 }
 function highlight(root, q) {
   const words = dateRange(q).rest.split(/\s+/).filter((w) => w.length > 1).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
@@ -443,6 +452,11 @@ function openItem(it) {
     row.append(el('button', { className: 'pill ghost', onclick: () => { trashItem(it); closeModal(); } }, 'Delete'));
     const pv = el('div', { className: 'md' }); pv.hidden = true;
     pv.onclick = (e) => {
+      const cb = e.target.closest('input[data-line]');
+      if (cb) { // tick a task right in the preview: rewrite that line of the note
+        const lines = area.value.split('\n'), i = +cb.dataset.line;
+        lines[i] = lines[i].replace(/\[( |x|X)\]/, cb.checked ? '[x]' : '[ ]'); area.value = lines.join('\n'); sync(); pv.innerHTML = mdToHtml(area.value); return;
+      }
       const a = e.target.closest('a'); if (!a) return;
       if (a.dataset.url) window.mind.openExternal(a.dataset.url);
       else { const t = live().find((o) => o.title === a.dataset.note); t ? openItem(t) : toast(`No note titled "${a.dataset.note}"`); }
@@ -460,6 +474,8 @@ function openItem(it) {
 /* ---------- settings: sync, AI key, extension, backup ---------- */
 async function openSettings() {
   settings = await window.mind.getSettings();
+  const st = await window.mind.getStats();
+  const statText = `${st.total.toLocaleString()} items (${Object.entries(st.byType).map(([t, n]) => `${n.toLocaleString()} ${t}${n === 1 ? '' : 's'}`).join(', ') || 'none yet'}), ${st.media.files.toLocaleString()} image files, ${fmtBytes(st.dbBytes + st.media.bytes)} on disk`;
   const keyIn = el('input', { className: 'field', type: 'password', placeholder: settings.hasKey ? 'Key saved. Paste a new one to replace it' : 'Anthropic API key (optional)' });
   const sec = (h, ...kids) => el('section', { className: 'sec' }, el('h4', {}, h), ...kids);
   const btn = (t, fn, ghost = true) => el('button', { className: `pill${ghost ? ' ghost' : ''}`, onclick: fn }, t);
@@ -475,8 +491,10 @@ async function openSettings() {
     sec('Browser extension', el('p', { className: 'meta' }, `Load the "extension" folder in chrome://extensions (Developer mode), then paste this token into its popup. The app listens on 127.0.0.1:${settings.port} only.`),
       el('div', { className: 'row' }, el('code', {}, settings.token), btn('Copy', () => { navigator.clipboard.writeText(settings.token); toast('Token copied'); }))),
     sec('Quick save', el('p', { className: 'meta' }, 'Press Ctrl/⌘ + Shift + M anywhere to save whatever is on your clipboard (text, link or image).')),
-    sec('Your data', el('p', { className: 'meta' }, `Everything is stored in a database on this computer: ${settings.dbPath}. A daily backup is kept in the "backups" folder next to it (last 14 days).`),
-      el('div', { className: 'row' }, btn('Show in folder', () => window.mind.revealDb()))),
+    sec('Your data', el('p', { className: 'meta' }, `Everything is stored on this computer with no limit on how much you save except your free disk space. Right now: ${statText}. Database: ${settings.dbPath}. A daily backup is kept in the "backups" folder next to it (last 14 days).`),
+      el('div', { className: 'row' }, btn('Show in folder', () => window.mind.revealDb()),
+        btn('Import…', () => { closeModal(); runImport('files'); }), btn('Import a folder…', () => { closeModal(); runImport('folder'); }),
+        btn('Remove duplicate links', () => { const n = cleanDuplicates(); closeModal(); toast(n ? `${n} duplicate${n === 1 ? '' : 's'} moved to Trash` : 'No duplicates found'); }))),
     sec('Backup', el('div', { className: 'row' },
       btn('Export…', async () => { if (await window.mind.exportBackup(db)) toast('Backup saved'); }),
       btn('Import…', async () => { const d = await window.mind.importBackup(); if (d && mergeRemote(d)) { persist(); closeModal(); toast('Imported'); } else toast('Nothing to import'); }))),
@@ -491,7 +509,9 @@ document.addEventListener('paste', (e) => {
   const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
   if (files.length) return files.forEach(saveImage);
   const t = e.clipboardData?.getData('text') || '';
-  if (isUrl(t)) saveUrl(t.trim()); else if (t.trim()) { saveNote(t.trim()); render(); toast('Note saved'); }
+  const urls = [...new Set(t.split(/\s+/).filter(Boolean))];
+  if (urls.length > 1 && urls.every(isUrl)) { urls.forEach(saveUrl); toast(`Saving ${urls.length} links…`); }
+  else if (isUrl(t)) saveUrl(t.trim()); else if (t.trim()) { saveNote(t.trim()); render(); toast('Note saved'); }
 });
 let dragN = 0;
 addEventListener('dragenter', () => { dragN++; $('#dropzone').hidden = false; });
@@ -518,6 +538,7 @@ search.onkeydown = (e) => { if (e.key === 'Enter' && isUrl(search.value)) { save
 addEventListener('keydown', (e) => {
   const typing = e.target.closest('input,textarea');
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') { e.preventDefault(); dailyNote(); return; }
   if (e.key === 'Escape') { if (!$('#overlay').hidden) closeModal(); else if (state.select) setSelectMode(false); else search.blur(); }
   if (typing) return;
   if (e.key.toLowerCase() === 's') { e.preventDefault(); setSelectMode(!state.select); }
@@ -541,5 +562,5 @@ $('#themeBtn').onclick = () => { db.theme = db.theme === 'dark' ? 'light' : 'dar
   settings = await window.mind.getSettings();
   const cutoff = Date.now() - 30 * 864e5; // empty items that sat in Trash for 30 days
   db.items.filter((i) => i.trashed && i.trashed < cutoff).forEach(removeItem);
-  applyTheme(); render(); syncNow(); checkCapsules();
+  applyTheme(); render(); syncNow(); checkCapsules(); enrichQueue();
 })();
