@@ -86,11 +86,13 @@ class Store {
     const spaces = this.db.prepare('SELECT id,name,rule FROM spaces ORDER BY pos').all().map((r) => ({ ...r }));
     const deleted = Object.fromEntries(this.db.prepare('SELECT id,ts FROM deleted').all().map((r) => [r.id, r.ts]));
     const theme = this.db.prepare("SELECT value FROM meta WHERE key='theme'").get()?.value || 'light';
-    return { items, spaces, deleted, theme };
+    let sections = null;
+    try { sections = JSON.parse(this.db.prepare("SELECT value FROM meta WHERE key='sections'").get()?.value || 'null'); } catch { /* fall back to defaults */ }
+    return { items, spaces, deleted, theme, sections };
   }
 
   // Applies only what changed, atomically: either the whole change lands or none of it.
-  write({ upsert = [], remove = [], spaces, deleted, theme }) {
+  write({ upsert = [], remove = [], spaces, deleted, theme, sections }) {
     const db = this.db;
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -111,6 +113,7 @@ class Store {
         const sp = db.prepare('INSERT INTO spaces(id,name,rule,pos) VALUES(?,?,?,?)');
         spaces.forEach((s, i) => sp.run(s.id, s.name, s.rule, i));
       }
+      if (sections) db.prepare("INSERT INTO meta(key,value) VALUES('sections',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(JSON.stringify(sections));
       if (theme) db.prepare("INSERT INTO meta(key,value) VALUES('theme',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(theme);
       db.exec('COMMIT');
     } catch (e) { db.exec('ROLLBACK'); throw e; }

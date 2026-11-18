@@ -66,15 +66,15 @@ async function applyImport(r) {
   for (let i = 0; i < r.images.length; i += 8) {
     await Promise.all(r.images.slice(i, i + 8).map(async (f) => {
       const color = await dominantColor(f.image);
-      db.items.push({ id: uid(), type: 'image', title: f.title, image: f.image, color, tags: ['image'], created: f.created, pinned: false, text: '' }); images++;
+      db.items.push(withSection({ id: uid(), type: 'image', title: f.title, image: f.image, color, tags: ['image'], created: f.created, pinned: false, text: '' })); images++;
     }));
     setStatus(`Importing images… ${Math.min(i + 8, r.images.length)} / ${r.images.length}`);
   }
   for (const b of r.bookmarks) {
     const k = normUrl(b.url); if (have.has(k)) { skipped++; continue; } have.add(k);
     let host = ''; try { host = new URL(b.url).hostname.replace(/^www\./, ''); } catch { /* keep empty */ }
-    db.items.push({ id: uid(), type: 'link', url: b.url, title: b.title || b.url, text: '', site: host, color: null, pinned: false, pending: true,
-      tags: [...new Set(['link', host.split('.')[0], ...b.folders.slice(-2).map((s) => s.toLowerCase())].filter(Boolean))], created: b.created });
+    db.items.push(withSection({ id: uid(), type: 'link', url: b.url, title: b.title || b.url, text: '', site: host, color: null, pinned: false, pending: true,
+      tags: [...new Set(['link', host.split('.')[0], ...b.folders.slice(-2).map((s) => s.toLowerCase())].filter(Boolean))], created: b.created }));
     links++;
   }
   db.items.sort((a, b) => b.created - a.created);
@@ -105,7 +105,7 @@ async function enrichQueue() {
       if (!batch.length) break;
       setStatus(`Enriching ${todo.length} link${todo.length === 1 ? '' : 's'}…`);
       await Promise.all(batch.map((it) => enrichPending(it).catch(() => delete it.pending)));
-      persist(); if (++round % 6 === 0 && $('#overlay').hidden) render();
+      batch.forEach(autoSection); persist(); if (++round % 6 === 0 && $('#overlay').hidden) render();
     }
   } finally { enriching = false; setStatus(''); if ($('#overlay').hidden) render(); }
 }

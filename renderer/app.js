@@ -8,7 +8,7 @@ const el = (t, props = {}, ...kids) => {
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 const STOP = new Set('the a an and or of to in on for with is are was be it this that as at by from you your we our not but have has can will just more about into than then they their its'.split(' '));
 
-let db = { items: [], spaces: [], deleted: {}, theme: 'light' };
+let db = { items: [], spaces: [], deleted: {}, theme: 'light', sections: null };
 let settings = {};
 let graphRaf = 0;
 let moreObs = null;
@@ -24,7 +24,7 @@ const gone = new Set();  // ids to delete from the database
 function stamp() { db.items.forEach((it) => { const s = sigOf(it); if (snap.get(it.id) !== s) { snap.set(it.id, s); it.updated = Date.now(); dirty.add(it.id); } }); }
 function takeChange() {
   stamp();
-  const change = { upsert: db.items.filter((i) => dirty.has(i.id)), remove: [...gone], spaces: db.spaces, deleted: db.deleted, theme: db.theme };
+  const change = { upsert: db.items.filter((i) => dirty.has(i.id)), remove: [...gone], spaces: db.spaces, deleted: db.deleted, theme: db.theme, sections: db.sections };
   const ids = [...dirty], rm = [...gone]; dirty.clear(); gone.clear();
   return { change, restore: () => { ids.forEach((i) => dirty.add(i)); rm.forEach((i) => gone.add(i)); } };
 }
@@ -55,6 +55,8 @@ function mergeRemote(r) {
   if (db.items.length !== n) ch = true;
   const ids = new Set(db.spaces.map((s) => s.id));
   (r.spaces || []).forEach((s) => { if (!ids.has(s.id)) { db.spaces.push(s); ch = true; } });
+  const haveSec = new Set(db.sections.map((s) => s.id));
+  (r.sections || []).forEach((s) => { if (!haveSec.has(s.id)) { db.sections.push(s); ch = true; } });
   db.items.sort((a, b) => b.created - a.created);
   return ch;
 }
@@ -114,7 +116,7 @@ async function enhance(it, quiet) {
   if (!r.ok) { if (!quiet) toast(r.error); return; }
   if (it.type === 'note' || it.type === 'quote') it.manualTags = [...new Set([...(it.manualTags || []), ...r.tags])];
   else { it.summary = r.summary || it.summary; it.tags = [...new Set([...(it.tags || []), ...r.tags])]; }
-  retag(it); persist(); if ($('#overlay').hidden) render(); if (!quiet) toast('Enhanced with AI');
+  retag(it); autoSection(it); persist(); if ($('#overlay').hidden) render(); if (!quiet) toast('Enhanced with AI');
 }
 
 /* ---------- saving ---------- */
@@ -136,13 +138,13 @@ async function saveUrl(url) {
     else if (m.article?.length > 1500) item.kind = 'article';
     if (m.image) item.color = await dominantColor(m.image);
   } else item.tags = ['link', new URL(url).hostname.replace(/^www\./, '').split('.')[0]];
-  db.items.unshift(item); persist(); render(); toast('Saved to your mind');
+  autoSection(item); db.items.unshift(item); persist(); render(); toast(`Saved to ${sectionById(sectionOf(item)).name}`);
   enhance(item, true);
 }
 async function saveImageData(data, name) {
   const url = (await window.mind.storeImage(data)) || data; // saved as a file on disk, never inside the database
   const color = await dominantColor(url);
-  db.items.unshift({ id: uid(), type: 'image', title: name || 'Image', image: url, color, tags: ['image'], created: Date.now(), pinned: false, text: '' });
+  db.items.unshift(withSection({ id: uid(), type: 'image', title: name || 'Image', image: url, color, tags: ['image'], created: Date.now(), pinned: false, text: '' }));
   persist(); render(); toast('Image saved');
 }
 async function saveImage(file) {
@@ -151,7 +153,7 @@ async function saveImage(file) {
 }
 function saveNote(text, title = '', type = 'note', extra = {}) {
   const it = { id: uid(), type, title, text, created: Date.now(), pinned: false, tags: [], color: null, ...extra };
-  retag(it); db.items.unshift(it); persist(); return it;
+  retag(it); autoSection(it); db.items.unshift(it); persist(); return it;
 }
 function saveHighlight(src, text) {
   saveNote(text, '', 'quote', { url: src.url, site: src.site || src.title }); render(); toast('Highlight saved');
@@ -184,13 +186,14 @@ function dateRange(q) {
 function matches(it, q) {
   const { rest, range } = dateRange(q);
   if (range && !(it.created >= range[0] && it.created < range[1])) return false;
-  const hay = `${it.title} ${isSealed(it) ? '' : it.text} ${it.url || ''} ${it.site || ''} ${it.summary || ''} ${(it.tags || []).join(' ')} ${it.type} ${it.kind || ''}`.toLowerCase();
+  const hay = `${it.title} ${isSealed(it) ? '' : it.text} ${it.url || ''} ${it.site || ''} ${it.summary || ''} ${(it.tags || []).join(' ')} ${it.type} ${it.kind || ''} ${sectionById(sectionOf(it)).name}`.toLowerCase();
   return rest.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
 }
 function visible() {
   let list = state.view === 'trash' ? db.items.filter((i) => i.trashed) : live();
   if (state.view === 'top') list = list.filter((i) => i.pinned);
   if (state.view === 'moodboard') list = list.filter((i) => i.image && i.color);
+  if (state.view === 'sections' && state.section) list = list.filter((i) => sectionOf(i) === state.section);
   if (state.space) { const sp = db.spaces.find((s) => s.id === state.space); if (sp) list = list.filter((i) => matches(i, sp.rule)); }
   if (state.tag) list = list.filter((i) => i.tags?.includes(state.tag));
   if (state.type) list = list.filter((i) => i.type === state.type);
@@ -278,6 +281,7 @@ function renderBulk() {
        b('Delete forever', () => { picked().forEach(removeItem); state.select.clear(); render(); })]
     : [b('★ Pin', () => { const ps = picked(); const pin = ps.some((i) => !i.pinned); ps.forEach((i) => (i.pinned = pin)); persist(); render(); }),
        b('# Tag', async () => { const v = await ask('Add a tag to the selected items', [{ key: 't', label: 'Tag' }], 'Add'); if (v?.t) { picked().forEach((i) => addTag(i, v.t.toLowerCase())); persist(); toast('Tag added'); } render(); }),
+       b('Section', async () => { const id = await pickSection(); if (id) { picked().forEach((i) => setSection(i, id)); toast(`Moved to ${sectionById(id).name}`); } render(); }),
        b('Trash', () => { picked().forEach(trashItem); state.select.clear(); render(); toast('Moved to Trash'); })];
   document.body.append(el('div', { id: 'bulk' }, el('b', {}, `${state.select.size} selected`),
     b('All', () => { visible().forEach((i) => state.select.add(i.id)); render(); }), ...actions, b('Done', () => setSelectMode(false))));
@@ -297,6 +301,9 @@ function openPalette() {
     { label: 'Constellation', hint: 'explore', run: to({ view: 'graph' }) }, { label: 'Mind weather', hint: 'explore', run: to({ view: 'insights' }) },
     { label: 'Seal a time capsule', hint: 'new', run: newCapsule }, { label: 'Focus Room', hint: 'write', run: () => openFocusRoom(saveNote('', '')) },
     { label: 'Export view as a web page', hint: 'share', run: exportPage },
+    { label: 'Sections', hint: 'go to', run: to({ view: 'sections', section: null }) },
+    ...sectionList().map((s) => ({ label: `Section: ${s.name}`, hint: s.icon, run: to({ view: 'sections', section: s.id }) })),
+    { label: 'Edit sections', hint: 'sections', run: openManageSections }, { label: 'Re-sort everything into sections', hint: 'sections', run: resortAll },
     { label: 'Tasks', hint: 'all your to-dos', run: to({ view: 'tasks' }) }, { label: "Today's note", hint: 'Ctrl+D', run: dailyNote },
     { label: 'Import bookmarks, notes or images…', hint: 'import', run: () => runImport('files') }, { label: 'Import a folder…', hint: 'import', run: () => runImport('folder') },
     { label: 'Remove duplicate links', hint: 'clean up', run: () => { const n = cleanDuplicates(); toast(n ? `${n} duplicate${n === 1 ? '' : 's'} moved to Trash` : 'No duplicates found'); } },
@@ -333,9 +340,10 @@ function cardEl(it) {
   const c = el('div', { className: `card ${it.type}${it.pinned ? ' pinned' : ''}` });
   if (it.image) c.append(el('img', { className: 'cover', src: it.image, loading: 'lazy', onerror() { this.remove(); } }));
   const pad = el('div', { className: 'pad' });
+  if (sectionOf(it) !== 'inbox') pad.append(secChipEl(it));
   if (it.type !== 'image' && it.type !== 'quote' && it.title) pad.append(el('h3', {}, it.title));
   const body = it.type === 'note' || it.type === 'quote' ? it.text : it.summary || it.text;
-  if (body) pad.append(el('p', {}, body));
+  if (body) pad.append(codeBlockEl(it) || el('p', {}, body));
   const src = [it.site || (it.url && new URL(it.url).hostname), it.kind].filter(Boolean).join(' · ');
   if (src) pad.append(el('div', { className: 'src' }, src));
   if (it.tags?.length) pad.append(el('div', { className: 'tags' }, it.tags.slice(0, 4).map((t) => el('span', {}, t))));
@@ -355,6 +363,7 @@ function render() {
   $('#trashBtn').classList.toggle('on', state.view === 'trash'); renderBulk();
   $('#empty').hidden = live().length > 0 || state.view !== 'all';
 
+  if (state.view === 'sections' && !state.section) { renderSections(grid); return; }
   if (state.view === 'tasks') { renderTasks(grid); return; }
   if (state.view === 'graph') { renderGraph(grid); return; }
   if (state.view === 'insights') { renderInsights(grid); return; }
@@ -381,6 +390,7 @@ function render() {
     const counts = {}; live().forEach((i) => i.tags?.forEach((t) => (counts[t] = (counts[t] || 0) + 1)));
     Object.entries(counts).sort((a, b) => b[1] - a[1]).forEach(([t, n]) => f.append(el('span', { className: `chip${state.tag === t ? ' on' : ''}`, onclick: () => { state.tag = state.tag === t ? null : t; render(); } }, `${t} ${n}`)));
   }
+  if (state.view === 'sections' && state.section) sectionBar(f);
   if (state.view === 'trash') f.append(el('span', { className: 'meta', style: 'align-self:center' }, 'Items here are deleted for good after 30 days.'), el('button', { className: 'pill ghost', onclick: emptyTrash }, 'Empty trash'));
   if (state.view === 'all') ['note', 'link', 'image', 'quote', 'capsule'].forEach((t) => f.append(el('span', { className: `chip${state.type === t ? ' on' : ''}`, onclick: () => { state.type = state.type === t ? null : t; render(); } }, t + 's')));
   if (state.view === 'moodboard') {
@@ -419,6 +429,7 @@ function openItem(it) {
     side.append(el('h2', {}, it.title), el('div', { className: 'meta' }, [it.site, it.kind, new Date(it.created).toLocaleDateString()].filter(Boolean).join(' · ')));
     if (it.summary) side.append(el('div', { className: 'summary' }, el('b', {}, 'SUMMARY '), it.summary));
     if (it.text) side.append(el('p', {}, it.text));
+    side.append(sectionPicker(it));
     const rel = relatedEl(it); if (rel) side.append(rel);
     const row = el('div', { className: 'row' });
     if (it.url) row.append(el('button', { className: 'pill', onclick: () => window.mind.openExternal(it.url) }, 'Open'));
@@ -445,8 +456,13 @@ function openItem(it) {
     };
     const tagrow = el('div', { className: 'row' });
     const paintTags = () => { tagrow.replaceChildren(...(it.tags || []).map((t) => el('span', { className: 'chip' }, t)), el('input', { className: 'taginput', placeholder: '+ tag', onkeydown(e) { if (e.key === 'Enter' && this.value.trim()) { (it.manualTags ||= []).push(this.value.trim().toLowerCase()); retag(it); persist(); paintTags(); } } })); };
-    const sync = () => { it.title = title.value; it.text = area.value; retag(it); persist(); refreshLinks(); };
+    const sync = () => {
+      it.title = title.value; it.text = area.value; retag(it); autoSection(it); persist(); refreshLinks();
+      const sp = side.querySelector('.sec-pick'); if (sp && it.sectionAuto !== false) sp.value = sectionOf(it); // keep the picker honest while you type
+      area.classList.toggle('mono', itemCode(it).isCode);
+    };
     title.oninput = area.oninput = sync;
+    area.classList.toggle('mono', itemCode(it).isCode);
     const row = el('div', { className: 'row' }, el('button', { className: 'pill', onclick: closeModal }, 'Done'));
     if (settings.hasKey) row.append(el('button', { className: 'pill ghost', onclick: async () => { toast('Enhancing…'); await enhance(it); paintTags(); } }, '✨ Suggest tags'));
     row.append(el('button', { className: 'pill ghost', onclick: () => { trashItem(it); closeModal(); } }, 'Delete'));
@@ -465,7 +481,7 @@ function openItem(it) {
     pvBtn.onclick = () => { const show = pv.hidden; if (show) pv.innerHTML = mdToHtml(area.value); pv.hidden = !show; area.hidden = show; pvBtn.textContent = show ? 'Edit' : 'Preview'; };
     row.insertBefore(pvBtn, row.children[1] || null);
     row.insertBefore(el('button', { className: 'pill ghost', onclick: () => openFocusRoom(it) }, 'Focus'), row.children[1] || null);
-    side.append(title, area, pv, bl, tagrow, relatedEl(it) || '', row);
+    side.append(title, area, pv, bl, sectionPicker(it), tagrow, relatedEl(it) || '', row);
     refreshLinks(); paintTags(); setTimeout(() => area.focus(), 30);
   }
   modal.append(side); openOverlay(modal);
@@ -550,17 +566,21 @@ $('#newNote').onclick = newNote;
 $('#settingsBtn').onclick = openSettings;
 $('#selectBtn').onclick = () => setSelectMode(!state.select);
 $('#trashBtn').onclick = () => { state = { ...state, view: state.view === 'trash' ? 'all' : 'trash', tag: null, space: null, type: null, select: null }; render(); };
-document.querySelectorAll('#nav button').forEach((b) => (b.onclick = () => { state = { ...state, view: b.dataset.view, tag: null, space: null, type: null, select: null, color: b.dataset.view === 'moodboard' ? state.color : state.color }; render(); }));
+document.querySelectorAll('#nav button').forEach((b) => (b.onclick = () => { state = { ...state, view: b.dataset.view, tag: null, space: null, type: null, select: null, section: null, color: b.dataset.view === 'moodboard' ? state.color : state.color }; render(); }));
 function syncSwatches() { document.querySelectorAll('#swatches i').forEach((s) => s.classList.toggle('on', s.dataset.c === state.color)); }
 PALETTE.forEach((c) => { const i = el('i', { style: `background:${c}`, title: 'Search by color', onclick() { state.color = state.color === c ? null : c; syncSwatches(); render(); } }); i.dataset.c = c; $('#swatches').append(i); });
 function applyTheme() { document.documentElement.dataset.theme = db.theme; window.mind.setTheme(db.theme); }
 $('#themeBtn').onclick = () => { db.theme = db.theme === 'dark' ? 'light' : 'dark'; applyTheme(); persist(); };
 
 (async () => {
+  // Start only once every script has been defined; the database can answer before later scripts finish loading.
+  if (document.readyState === 'loading') await new Promise((r) => document.addEventListener('DOMContentLoaded', r));
   const saved = await window.mind.load(); if (saved) db = { ...db, ...saved, deleted: saved.deleted || {} };
   db.items.forEach((it) => { if (!it.updated) it.updated = it.created; snap.set(it.id, sigOf(it)); });
   settings = await window.mind.getSettings();
   const cutoff = Date.now() - 30 * 864e5; // empty items that sat in Trash for 30 days
   db.items.filter((i) => i.trashed && i.trashed < cutoff).forEach(removeItem);
+  ensureSections();
   applyTheme(); render(); syncNow(); checkCapsules(); enrichQueue();
+  sortItems(db.items.filter((i) => !i.section)); // sort anything saved before sections existed
 })();

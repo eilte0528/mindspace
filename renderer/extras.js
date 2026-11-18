@@ -272,6 +272,8 @@ function openExplore(btn) {
   const rows = [
     ['✦', 'Constellation', 'See how everything connects', go({ view: 'graph' })],
     ['☀', 'Mind weather', 'Your streaks, rhythm and themes', go({ view: 'insights' })],
+    ['✧', 'Serendipity', 'Rediscover things you forgot', go({ view: 'serendipity' })],
+    ['◐', 'Moodboards', 'Your images, sorted by color', go({ view: 'moodboard' })],
     ['⏳', 'Seal a time capsule', 'Write to your future self', newCapsule],
     ['✎', 'Focus Room', 'Distraction-free writing with ambient sound', () => openFocusRoom(saveNote('', ''))],
     ['☑', 'Tasks', 'Every checkbox from every note, in one list', go({ view: 'tasks' })],

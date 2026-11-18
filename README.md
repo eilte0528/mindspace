@@ -21,6 +21,13 @@ branding or assets.
 - Browser extension (`extension/`) and global quick-save hotkey (`Ctrl+Shift+M`)
 - Daily rolling database backups with automatic recovery
 
+### Sections
+
+Everything you save is sorted automatically into sections such as Code, Design, Reading, Videos, Shopping and
+Food. Pasted code is detected by its shape (fences, keywords, SQL, shell commands, Dockerfiles), tagged with its
+language and shown as a snippet with a Copy button. Links are sorted by website and keywords, quotes and images by
+their words and file names. Move any item yourself, edit the keywords and websites for each section, or add your own.
+
 ### Built for large libraries
 
 - No limits on notes, quotes, images or links: only your free disk space. Tested with 5,000+ items.
