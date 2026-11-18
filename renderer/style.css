@@ -345,3 +345,16 @@ details.ocr pre{white-space:pre-wrap;font:400 12.5px/1.55 ui-monospace,Consolas,
 .pv-page canvas{display:block}
 .pv-hl{position:absolute;inset:0;pointer-events:none}
 .pv-hl i{position:absolute;background:rgba(255,200,0,.38);border-radius:2px;mix-blend-mode:multiply}
+
+/* premium tools: notes on cards, reading list, reminders, tag manager, sort and size */
+.pm-box{margin:14px 0 6px}
+.pm-memo{font:15px/1.5 var(--read,Georgia,serif);resize:vertical;padding:9px 12px;min-height:56px}
+.pm-row{flex-wrap:wrap;margin-top:8px;gap:8px}
+.memo-line{font:italic 13px/1.4 var(--read,Georgia,serif);opacity:.75;margin-top:8px}
+.pm-chips span{background:rgba(120,120,120,.14)}
+.viewopts{margin-left:auto;display:flex;gap:8px;align-items:center}
+.field.mini{width:auto;padding:5px 10px;font-size:12px;border-radius:999px}
+.tm-list{max-height:48vh;overflow:auto;margin:10px 0}
+.tm-row{display:flex;align-items:center;gap:10px;padding:7px 2px;border-bottom:1px solid rgba(120,120,120,.15)}
+.tm-name{flex:1;font-size:14px}
+.tm-row small{opacity:.6}

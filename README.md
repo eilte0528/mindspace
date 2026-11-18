@@ -13,6 +13,13 @@ branding or assets.
 - Local auto-tagging, summaries and dominant-color detection
 - Search by meaning, keyword, tag, type, site, date ("last month") and color: ranked results, related words ("dessert" finds cake), "quoted phrases", and close matches when nothing fits exactly. Runs on this computer, no model download
 - Related cards by shared meaning, and automatic tags that include repeated two-word phrases
+- Your own note on any card, searchable and shown on the card
+- Archive: hide items without deleting them (also for a whole selection)
+- Reading list: "Read later" with an estimated reading time, unread and read filters
+- Reminders: "tomorrow 9am", "friday 3pm", "in 2 hours", "dec 3"; a notification when due
+- Tag manager: rename a tag, merge two tags, or remove one everywhere
+- Find similar: pictures that look alike first, then items about the same things
+- Sort (newest, oldest, A to Z, recently opened) and small, medium or large cards
 - Smart Spaces that auto-collect items by rule
 - Top of Mind pins, Serendipity (rediscover old items), Moodboards
 - `[[wiki links]]` with backlinks, Markdown preview, related items
