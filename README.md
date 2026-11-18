@@ -106,6 +106,12 @@ Load the `extension/` folder via `chrome://extensions` (Developer mode), then
 paste the token shown in Mindspace → Settings into the extension popup. The app
 only listens on `127.0.0.1`.
 
+On YouTube the extension adds a **Mindspace** button to the Share popup (and a
+"✦ Mindspace" button beside the video's Share button) that saves the video.
+There is also a right-click "Save to Mindspace" menu on any page, link or image.
+Browsers don't let other apps add themselves to YouTube's own Share list, so the
+extension does it from inside the page.
+
 ## License
 
 MIT
