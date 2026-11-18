@@ -111,6 +111,11 @@ ipcMain.handle('backup:export', async (_e, data) => {
   if (r.canceled) return false;
   fs.writeFileSync(r.filePath, JSON.stringify(data, null, 2)); return true;
 });
+ipcMain.handle('export:html', async (_e, { html, name }) => {
+  const r = await dialog.showSaveDialog({ defaultPath: `${name}.html`, filters: [{ name: 'Web page', extensions: ['html'] }] });
+  if (r.canceled) return false;
+  fs.writeFileSync(r.filePath, html); shell.showItemInFolder(r.filePath); return true;
+});
 ipcMain.handle('backup:import', async () => {
   const r = await dialog.showOpenDialog({ filters: [{ name: 'JSON', extensions: ['json'] }], properties: ['openFile'] });
   if (r.canceled) return null;

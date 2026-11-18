@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('mind', {
   stopSync: inv('sync:stop'),
   syncPull: inv('sync:pull'),
   syncPush: inv('sync:push'),
+  exportHtml: inv('export:html'),
   exportBackup: inv('backup:export'),
   importBackup: inv('backup:import'),
   aiEnrich: inv('ai:enrich'),

@@ -10,6 +10,7 @@ const STOP = new Set('the a an and or of to in on for with is are was be it this
 
 let db = { items: [], spaces: [], deleted: {}, theme: 'light' };
 let settings = {};
+let graphRaf = 0;
 let state = { view: 'all', query: '', tag: null, type: null, color: null, space: null };
 const PALETTE = ['#e5484d', '#ff5924', '#f5b72f', '#46a758', '#12a594', '#3e63dd', '#8e4ec6', '#1a1a1a', '#e8e8e8'];
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
@@ -151,7 +152,7 @@ function saveHighlight(src, text) {
   saveNote(text, '', 'quote', { url: src.url, site: src.site || src.title }); render(); toast('Highlight saved');
 }
 function retag(it) {
-  if (it.type === 'note' || it.type === 'quote') it.tags = [...new Set([it.type, ...(it.manualTags || []), ...keywords(`${it.title} ${it.text}`, 3)])];
+  if (it.type === 'note' || it.type === 'quote' || it.type === 'capsule') it.tags = [...new Set([it.type, ...(it.manualTags || []), ...keywords(`${it.title} ${it.text}`, 3)])];
 }
 
 /* ---------- queries: keyword, tag, type, brand, date, color ---------- */
@@ -178,7 +179,7 @@ function dateRange(q) {
 function matches(it, q) {
   const { rest, range } = dateRange(q);
   if (range && !(it.created >= range[0] && it.created < range[1])) return false;
-  const hay = `${it.title} ${it.text} ${it.url || ''} ${it.site || ''} ${it.summary || ''} ${(it.tags || []).join(' ')} ${it.type} ${it.kind || ''}`.toLowerCase();
+  const hay = `${it.title} ${isSealed(it) ? '' : it.text} ${it.url || ''} ${it.site || ''} ${it.summary || ''} ${(it.tags || []).join(' ')} ${it.type} ${it.kind || ''}`.toLowerCase();
   return rest.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
 }
 function visible() {
@@ -212,7 +213,7 @@ function openTrashed(it) {
 }
 
 /* ---------- related items ---------- */
-const KINDS = ['note', 'link', 'image', 'quote'];
+const KINDS = ['note', 'link', 'image', 'quote', 'capsule'];
 function relatedEl(it) {
   const mine = new Set(it.tags || []); const back = backlinks(it);
   const scored = live().filter((o) => o.id !== it.id).map((o) => ({
@@ -246,19 +247,19 @@ function mdToHtml(src) {
 let pendingAsk = null;
 function ask(title, fields, ok = 'OK') {
   return new Promise((resolve) => {
-    const inputs = fields.map((f) => el('input', { className: 'field', placeholder: f.label, style: 'width:100%' }));
+    const inputs = fields.map((f) => el(f.multiline ? 'textarea' : 'input', { className: 'field', placeholder: f.label, ...(f.multiline ? { rows: 5 } : { type: f.type || 'text' }), value: f.value || '', style: 'width:100%' + (f.multiline ? ';height:140px;padding:10px 12px;resize:vertical' : '') }));
     const submit = () => { const v = {}; fields.forEach((f, i) => (v[f.key] = inputs[i].value.trim())); pendingAsk = null; closeModal(); resolve(v); };
     pendingAsk = resolve;
-    inputs.forEach((i) => (i.onkeydown = (e) => { if (e.key === 'Enter') submit(); }));
+    inputs.forEach((i) => (i.onkeydown = (e) => { if (e.key === 'Enter' && i.tagName !== 'TEXTAREA') submit(); }));
     openOverlay(el('div', { className: 'modal focus settings' }, el('div', { className: 'side' }, el('h2', {}, title),
-      ...fields.map((f, i) => el('div', {}, inputs[i], f.hint ? el('p', { className: 'meta' }, f.hint) : '')),
+      ...fields.map((f, i) => el('div', {}, el('p', { className: 'meta', style: 'margin:0 0 4px' }, f.label), inputs[i], f.hint ? el('p', { className: 'meta' }, f.hint) : '')),
       el('div', { className: 'row' }, el('button', { className: 'pill', onclick: submit }, ok), el('button', { className: 'pill ghost', onclick: closeModal }, 'Cancel')))));
     setTimeout(() => inputs[0].focus(), 30);
   });
 }
 
 /* ---------- multi-select + bulk actions ---------- */
-function addTag(it, t) { if (it.type === 'note' || it.type === 'quote') { (it.manualTags ||= []).push(t); retag(it); } else it.tags = [...new Set([...(it.tags || []), t])]; }
+function addTag(it, t) { if (it.type === 'note' || it.type === 'quote' || it.type === 'capsule') { (it.manualTags ||= []).push(t); retag(it); } else it.tags = [...new Set([...(it.tags || []), t])]; }
 function setSelectMode(on) { state.select = on ? new Set() : null; render(); }
 function toggleSelect(it, card) { const s = state.select; s.has(it.id) ? s.delete(it.id) : s.add(it.id); card.classList.toggle('sel'); renderBulk(); }
 function renderBulk() {
@@ -287,6 +288,9 @@ function openPalette() {
       .map(([v, l]) => ({ label: l, hint: 'go to', run: to({ view: v }) })),
     { label: 'New note', hint: 'N', run: newNote }, { label: 'Select items', hint: 'S', run: () => setSelectMode(true) },
     { label: 'Toggle dark mode', hint: 'theme', run: () => $('#themeBtn').click() }, { label: 'New Smart Space', hint: 'space', run: newSpace },
+    { label: 'Constellation', hint: 'explore', run: to({ view: 'graph' }) }, { label: 'Mind weather', hint: 'explore', run: to({ view: 'insights' }) },
+    { label: 'Seal a time capsule', hint: 'new', run: newCapsule }, { label: 'Focus Room', hint: 'write', run: () => openFocusRoom(saveNote('', '')) },
+    { label: 'Export view as a web page', hint: 'share', run: exportPage },
     { label: 'Settings', hint: 'app', run: openSettings }];
   const compute = () => {
     const q = input.value.trim().toLowerCase(); const words = q.split(/\s+/).filter(Boolean);
@@ -316,6 +320,7 @@ function openPalette() {
 
 /* ---------- rendering ---------- */
 function cardEl(it) {
+  if (isSealed(it)) return sealedCardEl(it);
   const c = el('div', { className: `card ${it.type}${it.pinned ? ' pinned' : ''}` });
   if (it.image) c.append(el('img', { className: 'cover', src: it.image, loading: 'lazy', onerror() { this.remove(); } }));
   const pad = el('div', { className: 'pad' });
@@ -334,12 +339,15 @@ function cardEl(it) {
 }
 
 function render() {
+  cancelAnimationFrame(graphRaf);
   const grid = $('#grid'); grid.replaceChildren(); grid.style.columns = '';
   document.querySelectorAll('#nav button').forEach((b) => b.classList.toggle('on', b.dataset.view === state.view));
   const f = $('#filters'); f.replaceChildren();
   $('#trashBtn').classList.toggle('on', state.view === 'trash'); renderBulk();
   $('#empty').hidden = live().length > 0 || state.view !== 'all';
 
+  if (state.view === 'graph') { renderGraph(grid); return; }
+  if (state.view === 'insights') { renderInsights(grid); return; }
   if (state.view === 'serendipity') {
     const wrap = el('div', { className: 'serendipity' });
     if (!live().length) wrap.append(el('p', {}, 'Nothing to rediscover yet.'));
@@ -364,7 +372,7 @@ function render() {
     Object.entries(counts).sort((a, b) => b[1] - a[1]).forEach(([t, n]) => f.append(el('span', { className: `chip${state.tag === t ? ' on' : ''}`, onclick: () => { state.tag = state.tag === t ? null : t; render(); } }, `${t} ${n}`)));
   }
   if (state.view === 'trash') f.append(el('span', { className: 'meta', style: 'align-self:center' }, 'Items here are deleted for good after 30 days.'), el('button', { className: 'pill ghost', onclick: emptyTrash }, 'Empty trash'));
-  if (state.view === 'all') ['note', 'link', 'image', 'quote'].forEach((t) => f.append(el('span', { className: `chip${state.type === t ? ' on' : ''}`, onclick: () => { state.type = state.type === t ? null : t; render(); } }, t + 's')));
+  if (state.view === 'all') ['note', 'link', 'image', 'quote', 'capsule'].forEach((t) => f.append(el('span', { className: `chip${state.type === t ? ' on' : ''}`, onclick: () => { state.type = state.type === t ? null : t; render(); } }, t + 's')));
   if (state.view === 'moodboard') {
     f.append(el('span', { className: 'meta', style: 'align-self:center' }, state.color ? 'Closest to your color first' : 'Sorted by color. Pick a color to build a board:'));
     PALETTE.forEach((c) => f.append(el('i', { className: `dot${state.color === c ? ' on' : ''}`, style: `background:${c}`, onclick: () => { state.color = state.color === c ? null : c; syncSwatches(); render(); } })));
@@ -392,7 +400,8 @@ function openOverlay(modal) {
 }
 function openItem(it) {
   if (it.trashed) return openTrashed(it);
-  const editable = it.type === 'note' || it.type === 'quote';
+  if (isSealed(it)) return openSealed(it);
+  const editable = it.type === 'note' || it.type === 'quote' || it.type === 'capsule';
   const modal = el('div', { className: `modal${editable ? ' focus' : ''}` });
   const side = el('div', { className: 'side' });
 
@@ -441,6 +450,7 @@ function openItem(it) {
     const pvBtn = el('button', { className: 'pill ghost' }, 'Preview');
     pvBtn.onclick = () => { const show = pv.hidden; if (show) pv.innerHTML = mdToHtml(area.value); pv.hidden = !show; area.hidden = show; pvBtn.textContent = show ? 'Edit' : 'Preview'; };
     row.insertBefore(pvBtn, row.children[1] || null);
+    row.insertBefore(el('button', { className: 'pill ghost', onclick: () => openFocusRoom(it) }, 'Focus'), row.children[1] || null);
     side.append(title, area, pv, bl, tagrow, relatedEl(it) || '', row);
     refreshLinks(); paintTags(); setTimeout(() => area.focus(), 30);
   }
@@ -531,5 +541,5 @@ $('#themeBtn').onclick = () => { db.theme = db.theme === 'dark' ? 'light' : 'dar
   settings = await window.mind.getSettings();
   const cutoff = Date.now() - 30 * 864e5; // empty items that sat in Trash for 30 days
   db.items.filter((i) => i.trashed && i.trashed < cutoff).forEach(removeItem);
-  applyTheme(); render(); syncNow();
+  applyTheme(); render(); syncNow(); checkCapsules();
 })();

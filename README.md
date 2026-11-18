@@ -21,6 +21,14 @@ branding or assets.
 - Browser extension (`extension/`) and global quick-save hotkey (`Ctrl+Shift+M`)
 - Daily rolling database backups with automatic recovery
 
+### Signature features (the ✦ menu)
+
+- **Constellation:** a force-directed map of how your items connect
+- **Mind weather:** streaks, a six-month activity heatmap and your current themes
+- **Time capsules:** notes hidden until a future date (hidden in the app, not encrypted)
+- **Focus Room:** full-screen writing with a word goal and generated ambient sound
+- **Export as a web page:** turn any Space, tag or search into a standalone HTML page
+
 ## Run from source
 
 Requires Node.js 22 or newer.
