@@ -136,16 +136,17 @@ async function saveUrl(url) {
     else if (/video/i.test(m.type) || /youtube\.com|youtu\.be|vimeo\.com/i.test(url)) item.kind = 'video';
     else if (/recipe|ingredients/i.test(blob)) { item.kind = 'recipe'; item.tags.push('recipe'); }
     else if (m.article?.length > 1500) item.kind = 'article';
+    applyWebDetection(item, m);
     if (m.image) item.color = await dominantColor(m.image);
-  } else item.tags = ['link', new URL(url).hostname.replace(/^www\./, '').split('.')[0]];
+  } else { item.tags = ['link', new URL(url).hostname.replace(/^www\./, '').split('.')[0]]; await tagVideoByUrl(item); }
   autoSection(item); db.items.unshift(item); persist(); render(); toast(`Saved to ${sectionById(sectionOf(item)).name}`);
-  enhance(item, true);
+  enhance(item, true); detectQueue();
 }
 async function saveImageData(data, name) {
   const url = (await window.mind.storeImage(data)) || data; // saved as a file on disk, never inside the database
   const color = await dominantColor(url);
   db.items.unshift(withSection({ id: uid(), type: 'image', title: name || 'Image', image: url, color, tags: ['image'], created: Date.now(), pinned: false, text: '' }));
-  persist(); render(); toast('Image saved');
+  persist(); render(); toast('Image saved'); detectQueue();
 }
 async function saveImage(file) {
   const data = await new Promise((r) => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(file); });
@@ -153,7 +154,7 @@ async function saveImage(file) {
 }
 function saveNote(text, title = '', type = 'note', extra = {}) {
   const it = { id: uid(), type, title, text, created: Date.now(), pinned: false, tags: [], color: null, ...extra };
-  retag(it); autoSection(it); db.items.unshift(it); persist(); return it;
+  retag(it); refreshTextDetection(it); autoSection(it); db.items.unshift(it); persist(); return it;
 }
 function saveHighlight(src, text) {
   saveNote(text, '', 'quote', { url: src.url, site: src.site || src.title }); render(); toast('Highlight saved');
@@ -186,8 +187,8 @@ function dateRange(q) {
 function matches(it, q) {
   const { rest, range } = dateRange(q);
   if (range && !(it.created >= range[0] && it.created < range[1])) return false;
-  const hay = `${it.title} ${isSealed(it) ? '' : it.text} ${it.url || ''} ${it.site || ''} ${it.summary || ''} ${(it.tags || []).join(' ')} ${it.type} ${it.kind || ''} ${sectionById(sectionOf(it)).name}`.toLowerCase();
-  return rest.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
+  const hay = `${it.title} ${isSealed(it) ? '' : it.text} ${it.url || ''} ${it.site || ''} ${it.summary || ''} ${(it.tags || []).join(' ')} ${it.type} ${it.kind || ''} ${sectionById(sectionOf(it)).name} ${it.ocr || ''} ${it.author || ''} ${it.imageKind || ''} ${it.video ? it.video.provider : ''}`.toLowerCase();
+  return rest.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w) || colorMatches(it, w)); // a color word like "blue" also finds blue-looking items
 }
 function visible() {
   let list = state.view === 'trash' ? db.items.filter((i) => i.trashed) : live();
@@ -301,6 +302,8 @@ function openPalette() {
     { label: 'Constellation', hint: 'explore', run: to({ view: 'graph' }) }, { label: 'Mind weather', hint: 'explore', run: to({ view: 'insights' }) },
     { label: 'Seal a time capsule', hint: 'new', run: newCapsule }, { label: 'Focus Room', hint: 'write', run: () => openFocusRoom(saveNote('', '')) },
     { label: 'Export view as a web page', hint: 'share', run: exportPage },
+    { label: 'Pick a color from the screen', hint: 'detect', run: pickScreenColor }, { label: 'Add video files…', hint: 'video', run: addVideoFiles },
+    { label: 'Find quotes in my notes', hint: 'detect', run: findQuotesInNotes }, { label: 'Re-scan images and text (colors, kinds, OCR)', hint: 'detect', run: rescanAll },
     { label: 'Sections', hint: 'go to', run: to({ view: 'sections', section: null }) },
     ...sectionList().map((s) => ({ label: `Section: ${s.name}`, hint: s.icon, run: to({ view: 'sections', section: s.id }) })),
     { label: 'Edit sections', hint: 'sections', run: openManageSections }, { label: 'Re-sort everything into sections', hint: 'sections', run: resortAll },
@@ -311,7 +314,7 @@ function openPalette() {
   const compute = () => {
     const q = input.value.trim().toLowerCase(); const words = q.split(/\s+/).filter(Boolean);
     const hit = (s) => words.every((w) => s.toLowerCase().includes(w));
-    const out = base().filter((c) => hit(c.label));
+    const out = base().filter((c) => hit(`${c.label} ${c.hint || ''}`)); // also match the small hint, e.g. "detect", "import", "share"
     db.spaces.filter((s) => hit(`space ${s.name}`)).forEach((s) => out.push({ label: s.name, hint: 'space', run: to({ view: 'spaces', space: s.id }) }));
     if (q) {
       const tags = new Set(); live().forEach((i) => i.tags?.forEach((t) => tags.add(t)));
@@ -338,7 +341,8 @@ function openPalette() {
 function cardEl(it) {
   if (isSealed(it)) return sealedCardEl(it);
   const c = el('div', { className: `card ${it.type}${it.pinned ? ' pinned' : ''}` });
-  if (it.image) c.append(el('img', { className: 'cover', src: it.image, loading: 'lazy', onerror() { this.remove(); } }));
+  if (it.swatch && it.color) c.append(el('div', { className: 'swatch', style: `background:${it.color}` }));
+  if (it.image) c.append(coverEl(it));
   const pad = el('div', { className: 'pad' });
   if (sectionOf(it) !== 'inbox') pad.append(secChipEl(it));
   if (it.type !== 'image' && it.type !== 'quote' && it.title) pad.append(el('h3', {}, it.title));
@@ -346,10 +350,11 @@ function cardEl(it) {
   if (body) pad.append(codeBlockEl(it) || el('p', {}, body));
   const src = [it.site || (it.url && new URL(it.url).hostname), it.kind].filter(Boolean).join(' · ');
   if (src) pad.append(el('div', { className: 'src' }, src));
+  const dc = detectChipsEl(it); if (dc) pad.append(dc);
   if (it.tags?.length) pad.append(el('div', { className: 'tags' }, it.tags.slice(0, 4).map((t) => el('span', {}, t))));
   c.append(pad);
   c.append(el('button', { className: 'pin', title: 'Top of Mind', onclick: (e) => { e.stopPropagation(); it.pinned = !it.pinned; persist(); render(); } }, '★'));
-  if (it.color) c.append(el('div', { className: 'bar', style: `background:${it.color}` }));
+  const pb = paletteBarEl(it); if (pb) c.append(pb);
   if (state.select?.has(it.id)) c.classList.add('sel');
   c.onclick = () => (state.select ? toggleSelect(it, c) : openItem(it));
   return c;
@@ -429,10 +434,12 @@ function openItem(it) {
     side.append(el('h2', {}, it.title), el('div', { className: 'meta' }, [it.site, it.kind, new Date(it.created).toLocaleDateString()].filter(Boolean).join(' · ')));
     if (it.summary) side.append(el('div', { className: 'summary' }, el('b', {}, 'SUMMARY '), it.summary));
     if (it.text) side.append(el('p', {}, it.text));
+    { const dp = detectedPanel(it); if (dp) side.append(dp); }
     side.append(sectionPicker(it));
     const rel = relatedEl(it); if (rel) side.append(rel);
     const row = el('div', { className: 'row' });
     if (it.url) row.append(el('button', { className: 'pill', onclick: () => window.mind.openExternal(it.url) }, 'Open'));
+    if (it.localPath) row.append(el('button', { className: 'pill', onclick: async () => { const err = await window.mind.openPath(it.localPath); if (err) toast(err); } }, '▶ Play'));
     if (it.article) row.append(el('button', { className: 'pill ghost', onclick: () => {
       side.replaceChildren(el('h2', {}, it.title), el('div', { className: 'reader' }, it.article),
         el('div', { className: 'row' },
@@ -457,7 +464,7 @@ function openItem(it) {
     const tagrow = el('div', { className: 'row' });
     const paintTags = () => { tagrow.replaceChildren(...(it.tags || []).map((t) => el('span', { className: 'chip' }, t)), el('input', { className: 'taginput', placeholder: '+ tag', onkeydown(e) { if (e.key === 'Enter' && this.value.trim()) { (it.manualTags ||= []).push(this.value.trim().toLowerCase()); retag(it); persist(); paintTags(); } } })); };
     const sync = () => {
-      it.title = title.value; it.text = area.value; retag(it); autoSection(it); persist(); refreshLinks();
+      it.title = title.value; it.text = area.value; retag(it); refreshTextDetection(it); autoSection(it); persist(); refreshLinks();
       const sp = side.querySelector('.sec-pick'); if (sp && it.sectionAuto !== false) sp.value = sectionOf(it); // keep the picker honest while you type
       area.classList.toggle('mono', itemCode(it).isCode);
     };
@@ -481,7 +488,7 @@ function openItem(it) {
     pvBtn.onclick = () => { const show = pv.hidden; if (show) pv.innerHTML = mdToHtml(area.value); pv.hidden = !show; area.hidden = show; pvBtn.textContent = show ? 'Edit' : 'Preview'; };
     row.insertBefore(pvBtn, row.children[1] || null);
     row.insertBefore(el('button', { className: 'pill ghost', onclick: () => openFocusRoom(it) }, 'Focus'), row.children[1] || null);
-    side.append(title, area, pv, bl, sectionPicker(it), tagrow, relatedEl(it) || '', row);
+    side.append(title, area, pv, bl, detectedPanel(it) || '', sectionPicker(it), tagrow, relatedEl(it) || '', row);
     refreshLinks(); paintTags(); setTimeout(() => area.focus(), 30);
   }
   modal.append(side); openOverlay(modal);
@@ -492,6 +499,7 @@ async function openSettings() {
   settings = await window.mind.getSettings();
   const st = await window.mind.getStats();
   const statText = `${st.total.toLocaleString()} items (${Object.entries(st.byType).map(([t, n]) => `${n.toLocaleString()} ${t}${n === 1 ? '' : 's'}`).join(', ') || 'none yet'}), ${st.media.files.toLocaleString()} image files, ${fmtBytes(st.dbBytes + st.media.bytes)} on disk`;
+  const ocrBox = el('input', { type: 'checkbox', checked: ocrEnabled(), onchange() { try { localStorage.setItem('ocr', this.checked ? 'on' : 'off'); } catch { /* storage unavailable */ } if (this.checked) detectQueue(); } });
   const keyIn = el('input', { className: 'field', type: 'password', placeholder: settings.hasKey ? 'Key saved. Paste a new one to replace it' : 'Anthropic API key (optional)' });
   const sec = (h, ...kids) => el('section', { className: 'sec' }, el('h4', {}, h), ...kids);
   const btn = (t, fn, ghost = true) => el('button', { className: `pill${ghost ? ' ghost' : ''}`, onclick: fn }, t);
@@ -506,7 +514,9 @@ async function openSettings() {
         settings.hasKey ? btn('Remove', async () => { await window.mind.setKey(''); settings = await window.mind.getSettings(); reopen(); }) : '')),
     sec('Browser extension', el('p', { className: 'meta' }, `Load the "extension" folder in chrome://extensions (Developer mode), then paste this token into its popup. The app listens on 127.0.0.1:${settings.port} only.`),
       el('div', { className: 'row' }, el('code', {}, settings.token), btn('Copy', () => { navigator.clipboard.writeText(settings.token); toast('Token copied'); }))),
-    sec('Quick save', el('p', { className: 'meta' }, 'Press Ctrl/⌘ + Shift + M anywhere to save whatever is on your clipboard (text, link or image).')),
+    sec('Image detection', el('p', { className: 'meta' }, 'Mindspace works out what kind of picture each image is, pulls out its colors, finds similar images, and can read any text inside. All of it happens on this computer; nothing is uploaded.'),
+      el('div', { className: 'row' }, el('label', { className: 'row' }, ocrBox, ' Read text inside images (uses some CPU in the background)'), btn('Re-scan everything', () => { closeModal(); rescanAll(); }))),
+    sec('Quick save',el('p', { className: 'meta' }, 'Press Ctrl/⌘ + Shift + M anywhere to save whatever is on your clipboard (text, link or image).')),
     sec('Your data', el('p', { className: 'meta' }, `Everything is stored on this computer with no limit on how much you save except your free disk space. Right now: ${statText}. Database: ${settings.dbPath}. A daily backup is kept in the "backups" folder next to it (last 14 days).`),
       el('div', { className: 'row' }, btn('Show in folder', () => window.mind.revealDb()),
         btn('Import…', () => { closeModal(); runImport('files'); }), btn('Import a folder…', () => { closeModal(); runImport('folder'); }),
@@ -527,7 +537,7 @@ document.addEventListener('paste', (e) => {
   const t = e.clipboardData?.getData('text') || '';
   const urls = [...new Set(t.split(/\s+/).filter(Boolean))];
   if (urls.length > 1 && urls.every(isUrl)) { urls.forEach(saveUrl); toast(`Saving ${urls.length} links…`); }
-  else if (isUrl(t)) saveUrl(t.trim()); else if (t.trim()) { saveNote(t.trim()); render(); toast('Note saved'); }
+  else if (isUrl(t)) saveUrl(t.trim()); else if (t.trim()) captureText(t.trim());
 });
 let dragN = 0;
 addEventListener('dragenter', () => { dragN++; $('#dropzone').hidden = false; });
@@ -536,12 +546,13 @@ addEventListener('dragover', (e) => e.preventDefault());
 addEventListener('drop', (e) => {
   e.preventDefault(); dragN = 0; $('#dropzone').hidden = true;
   [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/')).forEach(saveImage);
+  [...e.dataTransfer.files].filter((f) => f.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|mkv|avi)$/i.test(f.name)).forEach((f) => addLocalVideo(window.mind.pathForFile(f)));
   const t = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text');
   if (t && isUrl(t.split('\n')[0])) saveUrl(t.split('\n')[0]);
 });
 window.mind.onQuickSave((p) => {
   if (p.image) saveImageData(p.image, 'Clipboard image');
-  else if (isUrl(p.text)) saveUrl(p.text); else { saveNote(p.text); render(); toast('Note saved'); }
+  else if (isUrl(p.text)) saveUrl(p.text); else captureText(p.text);
 });
 window.mind.onExtSave((p) => {
   if (p.selection) saveNote(p.selection, '', 'quote', { url: p.url, site: p.title });
@@ -583,4 +594,6 @@ $('#themeBtn').onclick = () => { db.theme = db.theme === 'dark' ? 'light' : 'dar
   ensureSections();
   applyTheme(); render(); syncNow(); checkCapsules(); enrichQueue();
   sortItems(db.items.filter((i) => !i.section)); // sort anything saved before sections existed
+  detectTextAll(); detectQueue(); // colors, kinds and text for anything saved before detection existed
+  tagVideosByUrl(db.items.filter((i) => i.type === 'link' && !i.trashed)).then(() => persist());
 })();

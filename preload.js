@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const inv = (c) => (...a) => ipcRenderer.invoke(c, ...a);
 const on = (c) => (cb) => ipcRenderer.on(c, (_e, p) => cb(p));
@@ -19,6 +19,12 @@ contextBridge.exposeInMainWorld('mind', {
   syncPush: inv('sync:push'),
   exportHtml: inv('export:html'),
   storeImage: inv('media:put'),
+  ocr: inv('ocr:run'),
+  detectUrls: inv('detect:urls'),
+  pickVideos: inv('video:pick'),
+  fileUrl: inv('file:url'),
+  openPath: inv('path:open'),
+  pathForFile: (f) => webUtils.getPathForFile(f),
   getStats: inv('stats:get'),
   importPick: inv('import:pick'),
   exportBackup: inv('backup:export'),

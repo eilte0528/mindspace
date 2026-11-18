@@ -81,7 +81,8 @@ async function applyImport(r) {
   db.items.sort((a, b) => b.created - a.created);
   persist(); setStatus(''); render();
   toast([notes && `${notes} notes`, images && `${images} images`, links && `${links} links`].filter(Boolean).join(', ') + ' imported' + (skipped ? ` (${skipped} duplicates skipped)` : ''));
-  enrichQueue();
+  enrichQueue(); detectQueue();
+  tagVideosByUrl(db.items.filter((i) => i.type === 'link' && !i.trashed)).then(() => { persist(); render(); });
 }
 
 // Fills in thumbnails, summaries and tags for imported links a few at a time. Resumes on next launch if interrupted.

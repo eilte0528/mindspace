@@ -21,6 +21,19 @@ branding or assets.
 - Browser extension (`extension/`) and global quick-save hotkey (`Ctrl+Shift+M`)
 - Daily rolling database backups with automatic recovery
 
+### Detection
+
+Everything runs on your computer; nothing is uploaded.
+
+- **Images:** type (screenshot, photo, illustration, logo, document), size and orientation, a five-colour palette with
+  colour names, near-duplicate finding, and offline text recognition (OCR, English) that makes text inside images
+  searchable and files code screenshots under Code and quote pictures under Ideas & quotes
+- **Quotes:** pasted quotes (`“…” — Author`, `> blockquotes`) are saved as quotes with their author
+- **Videos:** links to YouTube, Vimeo, TikTok, Twitch, Loom and others (provider, length, channel), plus local video
+  files with a thumbnail and length
+- **Colours:** search by colour name, colour codes in notes get swatches, a screen colour picker
+- **More:** product prices, reading time, authors, PDFs/audio, non-Latin writing systems
+
 ### Sections
 
 Everything you save is sorted automatically into sections such as Code, Design, Reading, Videos, Shopping and

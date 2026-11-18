@@ -107,12 +107,17 @@ const isTextItem = (it) => it.type === 'note' || it.type === 'quote' || it.type 
 const tokens = (s) => new Set(s.toLowerCase().match(/[a-z0-9]+/g) || []);
 function classify(it) {
   const secs = sectionList(), scores = new Map(), add = (id, n) => scores.set(id, (scores.get(id) || 0) + n);
-  const text = isSealed(it) ? '' : it.text || '';
+  const text = isSealed(it) ? '' : it.text || it.ocr || '';
   const title = (it.title || '').toLowerCase(), body = `${title} ${it.summary || ''} ${text.slice(0, 2500)}`.toLowerCase();
   const bodyTok = tokens(body), titleTok = tokens(title), tagTok = tokens((it.tags || []).join(' '));
   let host = ''; try { host = new URL(it.url).hostname.replace(/^www\./, '').toLowerCase(); } catch { /* no url */ }
 
   if (isTextItem(it) && text && itemCode(it).isCode) add('code', 10);
+  if (it.type === 'image' && it.ocr && codeInfo(it.ocr).isCode) add('code', 10);   // a screenshot of code
+  if (it.detected && it.detected.quote) add('ideas', 6);                             // a picture of a quote
+  if (it.textColors && it.textColors.length) add('design', 4);                       // notes holding color codes
+  if (it.imageKind === 'logo' || it.imageKind === 'illustration') add('design', 3);
+  if (it.imageKind === 'document') add('work', 2);
   if (host) secs.forEach((s) => (s.domains || []).forEach((d) => { if (host === d || host.endsWith(`.${d}`)) add(s.id, 6); }));
   if (it.kind === 'product') add('shopping', 5);
   if (it.kind === 'video') add('video', 5);

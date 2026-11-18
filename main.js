@@ -7,13 +7,22 @@ const fs = require('fs');
 const { Store } = require('./store');
 const { Media, EXT, MIME } = require('./media');
 const { scan } = require('./importers');
+const ocr = require('./ocr');
+const { pathToFileURL } = require('url');
+const { parseLd, parseVideo, parsePrice, parseAuthorDate, readingMinutes, videoFromUrl, VIDEO_FILE } = require('./detect-web');
 
 // Windows can wrongly judge a frameless window as covered and stop painting it (lists stop loading, updates freeze).
 // Turning that check off keeps the window live whenever it is on screen.
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 
 // Images live as files on disk and are served to the UI through this private scheme.
-protocol.registerSchemesAsPrivileged([{ scheme: 'mind-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'mind-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
+  { scheme: 'mind-local', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+]);
+// Local videos you choose are streamed through this scheme (with seeking), so thumbnails can be read from them.
+// Only files you picked or dropped are served, and only if they are real video files.
+const localVideos = new Map();
 
 // Your data lives in Documents\Mindspace\mindspace.db, outside the app folder,
 // so updating, moving or reinstalling the app never touches it.
@@ -78,7 +87,9 @@ ipcMain.handle('web:fetch', async (_e, url) => {
     if (ctype && !/html|xml/.test(ctype)) { // PDFs, images and other files: use a clean title instead of reading binary as text
       const host = new URL(url).hostname.replace(/^www\./, '');
       let name = ''; try { name = decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() || ''); } catch { /* keep host */ }
-      return { ok: true, title: name || host, image: ctype.startsWith('image/') ? await cacheImage(url) : '', description: '', site: host, type: '', article: '', product: false };
+      const fileKind = ctype.startsWith('image/') ? 'image' : /pdf/.test(ctype) ? 'pdf' : ctype.startsWith('audio/') ? 'audio' : ctype.startsWith('video/') ? 'video' : '';
+      return { ok: true, title: name || host, image: fileKind === 'image' ? await cacheImage(url) : '', description: '', site: host, type: '', article: '', product: false,
+        fileKind, video: fileKind === 'video' ? { provider: 'Video file', id: name, duration: null } : null };
     }
     const html = (await res.text()).slice(0, 2_000_000);
     const title = meta(html, 'og:title', 'twitter:title') || decode((html.match(/<title[^>]*>([^<]*)/i) || [])[1] || '').trim();
@@ -94,7 +105,12 @@ ipcMain.handle('web:fetch', async (_e, url) => {
       .map((m) => decode(m[1].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim())
       .filter((p) => p.length > 60);
     const price = /product/i.test(type) || /"price"|product:price/i.test(html);
-    return { ok: true, title, image, description, site, type, article: paras.slice(0, 80).join('\n\n'), product: !!price };
+    // Detectors: video (provider, length, channel), price, author, reading time, recipe/book hints
+    const ld = parseLd(html), article = paras.slice(0, 80).join('\n\n'), video = parseVideo(html, url, ld);
+    if (video && !image && video.thumb) image = await cacheImage(video.thumb);
+    if (video && !image && video.provider === 'YouTube' && video.id) image = await cacheImage(`https://i.ytimg.com/vi/${video.id}/hqdefault.jpg`);
+    return { ok: true, title, image, description, site, type, article, product: !!price || !!ld.product, video, price: parsePrice(html, ld),
+      recipe: !!ld.recipe, book: !!ld.book, ...parseAuthorDate(html, ld), readMin: readingMinutes(article) };
   } catch (e) {
     return { ok: false, error: String(e.message || e) };
   }
@@ -149,6 +165,30 @@ ipcMain.handle('backup:export', async (_e, data) => {
   fs.writeFileSync(r.filePath, JSON.stringify(full)); return true;
 });
 ipcMain.handle('media:put', (_e, dataUrl) => media.putDataUrl(dataUrl));
+// Text recognition runs here, in the background, on a file Mindspace itself stored. Nothing leaves the computer.
+ipcMain.handle('ocr:run', async (_e, url) => {
+  const file = media.path(String(url).replace(/^mind-media:\/\/f\//, ''));
+  if (!file || !fs.existsSync(file) || /\.svg$/i.test(file)) return { ok: false };
+  try { return { ok: true, ...(await ocr.recognize(fs.readFileSync(file))) }; } catch (e) { return { ok: false, error: String(e.message || e) }; }
+});
+ipcMain.handle('detect:urls', (_e, urls) => (Array.isArray(urls) ? urls : []).map((u) => videoFromUrl(String(u))));
+ipcMain.handle('video:pick', async () => {
+  const r = await dialog.showOpenDialog({ title: 'Choose video files', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Videos', extensions: ['mp4', 'webm', 'mov', 'm4v', 'mkv', 'avi'] }] });
+  return r.canceled ? [] : r.filePaths;
+});
+ipcMain.handle('file:url', (_e, p) => {
+  p = String(p);
+  if (!VIDEO_FILE.test(p) || !fs.existsSync(p)) throw new Error('not a video file');
+  const id = crypto.createHash('sha1').update(p).digest('hex').slice(0, 20) + path.extname(p).toLowerCase();
+  localVideos.set(id, p);
+  return `mind-local://v/${id}`;
+});
+// Opening is limited to real video files that exist, so this can never be used to launch a program.
+ipcMain.handle('path:open', async (_e, p) => {
+  p = String(p);
+  if (!VIDEO_FILE.test(p) || !fs.existsSync(p)) return 'Video file not found. It may have been moved.';
+  return shell.openPath(p);
+});
 ipcMain.handle('stats:get', () => store.stats());
 ipcMain.handle('import:pick', async (_e, mode) => {
   const folder = mode === 'folder';
@@ -231,9 +271,17 @@ if (gotLock) app.whenReady().then(() => { // a second copy must not open the dat
     if (!file || !fs.existsSync(file)) return new Response('not found', { status: 404 });
     return new Response(fs.readFileSync(file), { headers: { 'content-type': MIME[path.extname(file).slice(1)] || 'application/octet-stream', 'access-control-allow-origin': '*', 'cache-control': 'max-age=31536000' } });
   });
+  protocol.handle('mind-local', async (req) => {
+    const file = localVideos.get(new URL(req.url).pathname.replace(/^\//, ''));
+    if (!file || !fs.existsSync(file)) return new Response('not found', { status: 404 });
+    const headers = {}; const range = req.headers.get('range'); if (range) headers.range = range; // lets the player seek
+    const r = await net.fetch(pathToFileURL(file).href, { headers });
+    const out = new Headers(r.headers); out.set('access-control-allow-origin', '*');
+    return new Response(r.body, { status: r.status, headers: out });
+  });
   store = new Store(dataDir(), path.join(app.getPath('userData'), 'mind.json'), media);
   setInterval(() => store.backup(), 6 * 3600 * 1000);
   createWindow(); startServices();
 });
-app.on('will-quit', () => { globalShortcut.unregisterAll(); store?.close(); });
+app.on('will-quit', () => { globalShortcut.unregisterAll(); store?.close(); ocr.stop(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
