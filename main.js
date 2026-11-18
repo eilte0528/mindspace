@@ -1,0 +1,178 @@
+const { app, BrowserWindow, ipcMain, net, shell, nativeTheme, dialog, globalShortcut, clipboard, safeStorage } = require('electron');
+const http = require('http');
+const crypto = require('crypto');
+const path = require('path');
+const fs = require('fs');
+
+const { Store } = require('./store');
+
+// Your data lives in Documents\Mindspace\mindspace.db, outside the app folder,
+// so updating, moving or reinstalling the app never touches it.
+let store;
+const dataDir = () => path.join(app.getPath('documents'), 'Mindspace');
+const dbFile = () => path.join(dataDir(), 'mindspace.db');
+
+function createWindow() {
+  const win = new BrowserWindow({
+    width: 1280, height: 860, minWidth: 760, minHeight: 520,
+    backgroundColor: '#F9FAFC', title: 'Mindspace', autoHideMenuBar: true,
+    icon: path.join(__dirname, 'build', 'icon.ico'),
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#F9FAFC', symbolColor: '#000000', height: 40 },
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+}
+
+ipcMain.handle('db:load', () => store.load());
+ipcMain.handle('db:save', (_e, change) => { store.write(change); return true; });
+ipcMain.on('db:saveSync', (e, change) => { try { store.write(change); e.returnValue = true; } catch { e.returnValue = false; } });
+ipcMain.handle('db:reveal', () => { shell.showItemInFolder(dbFile()); return true; });
+ipcMain.handle('open:external', (_e, url) => /^https?:\/\//.test(url) && shell.openExternal(url));
+ipcMain.handle('theme:set', (_e, mode) => {
+  nativeTheme.themeSource = mode;
+  return true;
+});
+
+const meta = (html, ...names) => {
+  for (const n of names) {
+    const re = new RegExp(`<meta[^>]+(?:property|name)=["']${n}["'][^>]*content=["']([^"']*)["']|<meta[^>]+content=["']([^"']*)["'][^>]+(?:property|name)=["']${n}["']`, 'i');
+    const m = html.match(re);
+    if (m) return decode(m[1] || m[2]);
+  }
+  return '';
+};
+const decode = (s) => s.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ');
+
+// Fetch a URL, extract metadata + a clutter-free reader text (the "smart bookmark" pipeline).
+ipcMain.handle('web:fetch', async (_e, url) => {
+  try {
+    const res = await net.fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 Mindspace/1.0' } });
+    const html = (await res.text()).slice(0, 2_000_000);
+    const title = meta(html, 'og:title', 'twitter:title') || decode((html.match(/<title[^>]*>([^<]*)/i) || [])[1] || '').trim();
+    let image = meta(html, 'og:image', 'twitter:image');
+    if (image) { try { image = new URL(image, url).href; } catch {} }
+    const description = meta(html, 'og:description', 'description', 'twitter:description');
+    const type = meta(html, 'og:type');
+    const site = meta(html, 'og:site_name') || new URL(url).hostname.replace(/^www\./, '');
+    const body = (html.match(/<article[\s\S]*?<\/article>/i) || [html.match(/<main[\s\S]*?<\/main>/i)?.[0] || html])[0]
+      .replace(/<(script|style|nav|header|footer|aside|form|noscript|svg|iframe)[\s\S]*?<\/\1>/gi, '');
+    const paras = [...body.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)]
+      .map((m) => decode(m[1].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim())
+      .filter((p) => p.length > 60);
+    const price = /product/i.test(type) || /"price"|product:price/i.test(html);
+    return { ok: true, title, image, description, site, type, article: paras.slice(0, 80).join('\n\n'), product: !!price };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+});
+
+/* ---------- settings (sync folder, encrypted AI key, extension token) ---------- */
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+const readSettings = () => { try { return JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { return {}; } };
+const writeSettings = (s) => fs.writeFileSync(settingsFile(), JSON.stringify(s));
+const getToken = () => {
+  const s = readSettings();
+  if (!s.token) { s.token = crypto.randomBytes(16).toString('hex'); writeSettings(s); }
+  return s.token;
+};
+const PORT = 47321;
+const syncPath = () => { const d = readSettings().syncDir; return d && path.join(d, 'mindspace-sync.json'); };
+
+ipcMain.handle('settings:get', () => {
+  const s = readSettings();
+  return { syncDir: s.syncDir || '', hasKey: !!s.aiKey, token: getToken(), port: PORT, dbPath: dbFile() };
+});
+ipcMain.handle('settings:setKey', (_e, key) => {
+  const s = readSettings();
+  if (!key) delete s.aiKey;
+  else {
+    if (!safeStorage.isEncryptionAvailable()) return { ok: false, error: 'Secure key storage is unavailable on this system.' };
+    s.aiKey = safeStorage.encryptString(key.trim()).toString('base64');
+  }
+  writeSettings(s);
+  return { ok: true };
+});
+ipcMain.handle('sync:choose', async () => {
+  const r = await dialog.showOpenDialog({ title: 'Choose a sync folder (e.g. in OneDrive or Dropbox)', properties: ['openDirectory', 'createDirectory'] });
+  if (r.canceled) return '';
+  const s = readSettings(); s.syncDir = r.filePaths[0]; writeSettings(s);
+  return s.syncDir;
+});
+ipcMain.handle('sync:stop', () => { const s = readSettings(); delete s.syncDir; writeSettings(s); return true; });
+ipcMain.handle('sync:pull', () => { try { return JSON.parse(fs.readFileSync(syncPath(), 'utf8')); } catch { return null; } });
+ipcMain.handle('sync:push', (_e, data) => {
+  const p = syncPath(); if (!p) return false;
+  fs.writeFileSync(p + '.tmp', JSON.stringify(data)); fs.renameSync(p + '.tmp', p); return true;
+});
+ipcMain.handle('backup:export', async (_e, data) => {
+  const r = await dialog.showSaveDialog({ defaultPath: 'mindspace-backup.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
+  if (r.canceled) return false;
+  fs.writeFileSync(r.filePath, JSON.stringify(data, null, 2)); return true;
+});
+ipcMain.handle('backup:import', async () => {
+  const r = await dialog.showOpenDialog({ filters: [{ name: 'JSON', extensions: ['json'] }], properties: ['openFile'] });
+  if (r.canceled) return null;
+  try { return JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8')); } catch { return null; }
+});
+
+// Optional AI enrichment, only active when the user supplies their own Anthropic key.
+ipcMain.handle('ai:enrich', async (_e, { title, text }) => {
+  const s = readSettings();
+  if (!s.aiKey) return { ok: false, error: 'Add an API key in Settings first.' };
+  try {
+    const key = safeStorage.decryptString(Buffer.from(s.aiKey, 'base64'));
+    const res = await net.fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'claude-haiku-5-5', max_tokens: 300,
+        messages: [{ role: 'user', content: `Summarize this saved item in at most two sentences and give 3-6 short lowercase tags. Reply with JSON only: {"summary":"...","tags":["..."]}\n\nTitle: ${title}\n\n${String(text).slice(0, 6000)}` }],
+      }),
+    });
+    const j = await res.json();
+    if (!res.ok) return { ok: false, error: j.error?.message || `HTTP ${res.status}` };
+    const out = JSON.parse((j.content?.[0]?.text || '').match(/\{[\s\S]*\}/)[0]);
+    return { ok: true, summary: String(out.summary || ''), tags: (out.tags || []).map((t) => String(t).toLowerCase()).slice(0, 6) };
+  } catch (e) { return { ok: false, error: String(e.message || e) }; }
+});
+
+/* ---------- quick-save hotkey + local endpoint for the browser extension ---------- */
+const mainWin = () => BrowserWindow.getAllWindows()[0];
+function startServices() {
+  globalShortcut.register('CommandOrControl+Shift+M', () => {
+    const w = mainWin(); if (!w) return;
+    const img = clipboard.readImage(); const text = clipboard.readText();
+    if (w.isMinimized()) w.restore(); w.show(); w.focus();
+    if (!img.isEmpty()) w.webContents.send('quick-save', { image: img.toDataURL() });
+    else if (text.trim()) w.webContents.send('quick-save', { text: text.trim() });
+  });
+  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type,x-mind-token', 'Access-Control-Allow-Methods': 'POST,OPTIONS' };
+  http.createServer((req, res) => {
+    if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end(); }
+    if (req.method !== 'POST' || req.url !== '/save' || req.headers['x-mind-token'] !== getToken()) { res.writeHead(403, cors); return res.end('forbidden'); }
+    let body = ''; req.on('data', (c) => { body += c; if (body.length > 1e6) req.destroy(); });
+    req.on('end', () => {
+      try {
+        const p = JSON.parse(body); const w = mainWin();
+        if (!w || (typeof p.url !== 'string' && typeof p.selection !== 'string')) throw new Error('bad payload');
+        w.webContents.send('ext-save', { url: String(p.url || ''), title: String(p.title || ''), selection: String(p.selection || '') });
+        res.writeHead(200, cors); res.end('ok');
+      } catch { res.writeHead(400, cors); res.end('bad request'); }
+    });
+  }).on('error', () => {}).listen(PORT, '127.0.0.1');
+}
+
+// One Mindspace at a time: a second launch just brings the first window forward
+// (two instances would fight over the database and the extension port).
+if (!app.requestSingleInstanceLock()) app.quit();
+app.on('second-instance', () => { const w = mainWin(); if (w) { if (w.isMinimized()) w.restore(); w.focus(); } });
+
+app.whenReady().then(() => {
+  store = new Store(dataDir(), path.join(app.getPath('userData'), 'mind.json'));
+  setInterval(() => store.backup(), 6 * 3600 * 1000);
+  createWindow(); startServices();
+});
+app.on('will-quit', () => { globalShortcut.unregisterAll(); store?.close(); });
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

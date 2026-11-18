@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+  <title>Mindspace</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header id="top">
+    <div id="brand">Mind<em>space</em></div>
+    <nav id="nav">
+      <button data-view="all" class="on">Everything</button>
+      <button data-view="top">Top of Mind</button>
+      <button data-view="serendipity">Serendipity</button>
+      <button data-view="moodboard">Moodboards</button>
+      <button data-view="spaces">Spaces</button>
+      <button data-view="tags">Tags</button>
+    </nav>
+    <div id="searchwrap">
+      <input id="search" placeholder="Search…  ( / )" autocomplete="off" />
+      <div id="swatches"></div>
+    </div>
+    <div id="actions">
+      <button id="selectBtn" title="Select items (S)">☑</button>
+      <button id="trashBtn" title="Trash">🗑</button>
+      <button id="settingsBtn" title="Settings">⚙</button>
+      <button id="themeBtn" title="Toggle dark mode">◐</button>
+      <button id="newNote" class="pill">+ Note</button>
+    </div>
+  </header>
+
+  <div id="filters"></div>
+  <main id="grid"></main>
+  <div id="empty" hidden>
+    <h1>Your private<br /><em>space to think.</em></h1>
+    <p>Paste a link, drop an image, or press <kbd>N</kbd> to write a note. Tags, summaries and colors are added for you.</p>
+  </div>
+
+  <div id="dropzone" hidden>Drop images or links to save</div>
+  <div id="overlay" hidden></div>
+  <div id="toast" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

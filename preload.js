@@ -1,0 +1,25 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+const inv = (c) => (...a) => ipcRenderer.invoke(c, ...a);
+const on = (c) => (cb) => ipcRenderer.on(c, (_e, p) => cb(p));
+
+contextBridge.exposeInMainWorld('mind', {
+  load: inv('db:load'),
+  save: inv('db:save'),
+  saveSync: (c) => ipcRenderer.sendSync('db:saveSync', c),
+  revealDb: inv('db:reveal'),
+  fetchPage: inv('web:fetch'),
+  openExternal: inv('open:external'),
+  setTheme: inv('theme:set'),
+  getSettings: inv('settings:get'),
+  setKey: inv('settings:setKey'),
+  chooseSync: inv('sync:choose'),
+  stopSync: inv('sync:stop'),
+  syncPull: inv('sync:pull'),
+  syncPush: inv('sync:push'),
+  exportBackup: inv('backup:export'),
+  importBackup: inv('backup:import'),
+  aiEnrich: inv('ai:enrich'),
+  onQuickSave: on('quick-save'),
+  onExtSave: on('ext-save'),
+});

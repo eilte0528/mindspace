@@ -1,0 +1,535 @@
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const el = (t, props = {}, ...kids) => {
+  const n = Object.assign(document.createElement(t), props);
+  kids.flat().forEach((k) => n.append(k?.nodeType ? k : document.createTextNode(k ?? '')));
+  return n;
+};
+const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+const STOP = new Set('the a an and or of to in on for with is are was be it this that as at by from you your we our not but have has can will just more about into than then they their its'.split(' '));
+
+let db = { items: [], spaces: [], deleted: {}, theme: 'light' };
+let settings = {};
+let state = { view: 'all', query: '', tag: null, type: null, color: null, space: null };
+const PALETTE = ['#e5484d', '#ff5924', '#f5b72f', '#46a758', '#12a594', '#3e63dd', '#8e4ec6', '#1a1a1a', '#e8e8e8'];
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+
+/* ---------- persistence + change stamping (drives folder sync) ---------- */
+const snap = new Map();
+const sigOf = (it) => { const { updated, seen, ...rest } = it; return JSON.stringify(rest); };
+const dirty = new Set(); // ids to upsert into the database
+const gone = new Set();  // ids to delete from the database
+function stamp() { db.items.forEach((it) => { const s = sigOf(it); if (snap.get(it.id) !== s) { snap.set(it.id, s); it.updated = Date.now(); dirty.add(it.id); } }); }
+function takeChange() {
+  stamp();
+  const change = { upsert: db.items.filter((i) => dirty.has(i.id)), remove: [...gone], spaces: db.spaces, deleted: db.deleted, theme: db.theme };
+  const ids = [...dirty], rm = [...gone]; dirty.clear(); gone.clear();
+  return { change, restore: () => { ids.forEach((i) => dirty.add(i)); rm.forEach((i) => gone.add(i)); } };
+}
+async function flush() {
+  const { change, restore } = takeChange();
+  try { await window.mind.save(change); } catch (e) { restore(); toast('Could not save. Will retry'); }
+}
+let saveTimer;
+const persist = () => { clearTimeout(saveTimer); saveTimer = setTimeout(async () => { saveTimer = null; await flush(); syncNow(); }, 250); };
+// Closing the window must never drop the last edit: write synchronously if one is pending.
+addEventListener('beforeunload', () => { if (saveTimer) { clearTimeout(saveTimer); window.mind.saveSync(takeChange().change); } });
+const toast = (msg) => { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), 2400); };
+function removeItem(it) { db.items = db.items.filter((x) => x !== it); db.deleted[it.id] = Date.now(); snap.delete(it.id); dirty.delete(it.id); gone.add(it.id); persist(); }
+
+/* ---------- sync across devices via a user-chosen folder ---------- */
+function mergeRemote(r) {
+  let ch = false; db.deleted ||= {};
+  for (const [id, ts] of Object.entries(r.deleted || {})) if ((db.deleted[id] || 0) < ts) { db.deleted[id] = ts; ch = true; }
+  const local = new Map(db.items.map((i) => [i.id, i]));
+  for (const ri of r.items || []) {
+    const t = db.deleted[ri.id]; if (t && t >= (ri.updated || 0)) continue;
+    const li = local.get(ri.id);
+    if (!li) { db.items.push(ri); snap.set(ri.id, sigOf(ri)); dirty.add(ri.id); ch = true; }
+    else if ((ri.updated || 0) > (li.updated || 0)) { db.items[db.items.indexOf(li)] = ri; snap.set(ri.id, sigOf(ri)); dirty.add(ri.id); ch = true; }
+  }
+  const n = db.items.length;
+  db.items = db.items.filter((i) => { const t = db.deleted[i.id]; const del = t && t >= (i.updated || 0); if (del) { gone.add(i.id); dirty.delete(i.id); } return !del; });
+  if (db.items.length !== n) ch = true;
+  const ids = new Set(db.spaces.map((s) => s.id));
+  (r.spaces || []).forEach((s) => { if (!ids.has(s.id)) { db.spaces.push(s); ch = true; } });
+  db.items.sort((a, b) => b.created - a.created);
+  return ch;
+}
+let syncing = false;
+async function syncNow() {
+  if (syncing || !settings.syncDir) return; syncing = true;
+  try {
+    const remote = await window.mind.syncPull();
+    if (remote && mergeRemote(remote)) { await flush(); if ($('#overlay').hidden) render(); }
+    await window.mind.syncPush(db);
+  } catch { /* offline folder; retry on next tick */ } finally { syncing = false; }
+}
+setInterval(syncNow, 20000);
+addEventListener('focus', syncNow);
+
+/* ---------- local, private enrichment ---------- */
+function keywords(text, n = 5) {
+  const freq = {};
+  (text.toLowerCase().match(/[a-z][a-z'-]{3,}/g) || []).forEach((w) => { if (!STOP.has(w)) freq[w] = (freq[w] || 0) + 1; });
+  return Object.entries(freq).sort((a, b) => b[1] - a[1]).slice(0, n).map((e) => e[0]);
+}
+function summarize(text) {
+  const s = text.replace(/\s+/g, ' ').match(/[^.!?]+[.!?]/g) || [];
+  if (s.length < 3) return '';
+  const kw = new Set(keywords(text, 12));
+  return s.map((x, i) => ({ x, i, sc: x.toLowerCase().split(/\W+/).filter((w) => kw.has(w)).length }))
+    .sort((a, b) => b.sc - a.sc).slice(0, 2).sort((a, b) => a.i - b.i).map((o) => o.x.trim()).join(' ');
+}
+function dominantColor(src) {
+  return new Promise((res) => {
+    const img = new Image(); img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const c = document.createElement('canvas'); c.width = c.height = 24;
+        const x = c.getContext('2d'); x.drawImage(img, 0, 0, 24, 24);
+        const d = x.getImageData(0, 0, 24, 24).data; let r = 0, g = 0, b = 0, n = 0;
+        for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; n++; }
+        res('#' + [r, g, b].map((v) => Math.round(v / n).toString(16).padStart(2, '0')).join(''));
+      } catch { res(null); }
+    };
+    img.onerror = () => res(null); img.src = src;
+  });
+}
+const hexRGB = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const colorDist = (a, b) => { const A = hexRGB(a), B = hexRGB(b); return Math.hypot(A[0] - B[0], A[1] - B[1], A[2] - B[2]); };
+function hueOf(h) {
+  const [r, g, b] = hexRGB(h).map((v) => v / 255); const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  if (d < 0.08) return 360 + (1 - mx) * 40;
+  const k = mx === r ? ((g - b) / d + 6) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return k * 60;
+}
+// Optional: richer summaries/tags via the user's own API key (configured in Settings).
+async function enhance(it, quiet) {
+  if (!settings.hasKey || it.type === 'image') return;
+  const r = await window.mind.aiEnrich({ title: it.title, text: it.article || it.text });
+  if (!r.ok) { if (!quiet) toast(r.error); return; }
+  if (it.type === 'note' || it.type === 'quote') it.manualTags = [...new Set([...(it.manualTags || []), ...r.tags])];
+  else { it.summary = r.summary || it.summary; it.tags = [...new Set([...(it.tags || []), ...r.tags])]; }
+  retag(it); persist(); if ($('#overlay').hidden) render(); if (!quiet) toast('Enhanced with AI');
+}
+
+/* ---------- saving ---------- */
+async function saveUrl(url) {
+  toast('Saving…');
+  const m = await window.mind.fetchPage(url);
+  const item = { id: uid(), type: 'link', url, created: Date.now(), pinned: false, title: url, text: '', tags: [], color: null };
+  if (m.ok) {
+    item.title = m.title || url; item.text = m.description || ''; item.image = m.image; item.site = m.site; item.article = m.article;
+    const blob = `${m.title} ${m.description} ${m.article}`;
+    item.summary = summarize(m.article || m.description);
+    item.tags = [...new Set([m.product ? 'product' : m.article?.length > 1500 ? 'article' : 'link', m.site?.split('.')[0], ...keywords(blob, 4)].filter(Boolean))];
+    if (m.product) item.kind = 'product';
+    else if (/book/i.test(m.type)) item.kind = 'book';
+    else if (/video/i.test(m.type) || /youtube\.com|youtu\.be|vimeo\.com/i.test(url)) item.kind = 'video';
+    else if (/recipe|ingredients/i.test(blob)) { item.kind = 'recipe'; item.tags.push('recipe'); }
+    else if (m.article?.length > 1500) item.kind = 'article';
+    if (m.image) item.color = await dominantColor(m.image);
+  } else item.tags = ['link', new URL(url).hostname.replace(/^www\./, '').split('.')[0]];
+  db.items.unshift(item); persist(); render(); toast('Saved to your mind');
+  enhance(item, true);
+}
+async function saveImageData(data, name) {
+  const color = await dominantColor(data);
+  db.items.unshift({ id: uid(), type: 'image', title: name || 'Image', image: data, color, tags: ['image'], created: Date.now(), pinned: false, text: '' });
+  persist(); render(); toast('Image saved');
+}
+async function saveImage(file) {
+  const data = await new Promise((r) => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(file); });
+  return saveImageData(data, file.name);
+}
+function saveNote(text, title = '', type = 'note', extra = {}) {
+  const it = { id: uid(), type, title, text, created: Date.now(), pinned: false, tags: [], color: null, ...extra };
+  retag(it); db.items.unshift(it); persist(); return it;
+}
+function saveHighlight(src, text) {
+  saveNote(text, '', 'quote', { url: src.url, site: src.site || src.title }); render(); toast('Highlight saved');
+}
+function retag(it) {
+  if (it.type === 'note' || it.type === 'quote') it.tags = [...new Set([it.type, ...(it.manualTags || []), ...keywords(`${it.title} ${it.text}`, 3)])];
+}
+
+/* ---------- queries: keyword, tag, type, brand, date, color ---------- */
+function dateRange(q) {
+  const now = new Date(), day = 864e5, d0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const wk = d0 - ((now.getDay() + 6) % 7) * day, y = now.getFullYear(), mo = now.getMonth();
+  let range = null, rest = q;
+  const take = (re, fn) => { const x = rest.match(re); if (x) { range = fn(x); rest = rest.replace(re, ' '); } };
+  take(/\btoday\b/i, () => [d0, d0 + day]);
+  take(/\byesterday\b/i, () => [d0 - day, d0]);
+  take(/\bthis week\b/i, () => [wk, Infinity]);
+  take(/\blast week\b/i, () => [wk - 7 * day, wk]);
+  take(/\bthis month\b/i, () => [new Date(y, mo, 1).getTime(), Infinity]);
+  take(/\blast month\b/i, () => [new Date(y, mo - 1, 1).getTime(), new Date(y, mo, 1).getTime()]);
+  take(/\bthis year\b/i, () => [new Date(y, 0, 1).getTime(), Infinity]);
+  take(/\blast year\b/i, () => [new Date(y - 1, 0, 1).getTime(), new Date(y, 0, 1).getTime()]);
+  take(/\b(20\d\d)\b/, (x) => [new Date(+x[1], 0, 1).getTime(), new Date(+x[1] + 1, 0, 1).getTime()]);
+  take(new RegExp(`\\b(${MONTHS.join('|')})\\b`, 'i'), (x) => {
+    const m = MONTHS.indexOf(x[1].toLowerCase()), yy = new Date(y, m, 1) > now ? y - 1 : y;
+    return [new Date(yy, m, 1).getTime(), new Date(yy, m + 1, 1).getTime()];
+  });
+  return { rest, range };
+}
+function matches(it, q) {
+  const { rest, range } = dateRange(q);
+  if (range && !(it.created >= range[0] && it.created < range[1])) return false;
+  const hay = `${it.title} ${it.text} ${it.url || ''} ${it.site || ''} ${it.summary || ''} ${(it.tags || []).join(' ')} ${it.type} ${it.kind || ''}`.toLowerCase();
+  return rest.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
+}
+function visible() {
+  let list = state.view === 'trash' ? db.items.filter((i) => i.trashed) : live();
+  if (state.view === 'top') list = list.filter((i) => i.pinned);
+  if (state.view === 'moodboard') list = list.filter((i) => i.image && i.color);
+  if (state.space) { const sp = db.spaces.find((s) => s.id === state.space); if (sp) list = list.filter((i) => matches(i, sp.rule)); }
+  if (state.tag) list = list.filter((i) => i.tags?.includes(state.tag));
+  if (state.type) list = list.filter((i) => i.type === state.type);
+  if (state.query) list = list.filter((i) => matches(i, state.query));
+  if (state.color) {
+    list = list.filter((i) => i.color).sort((a, b) => colorDist(a.color, state.color) - colorDist(b.color, state.color));
+    if (state.view !== 'moodboard') list = list.filter((i) => colorDist(i.color, state.color) < 140);
+  } else if (state.view === 'moodboard') list.sort((a, b) => hueOf(a.color) - hueOf(b.color));
+  return list;
+}
+const live = () => db.items.filter((i) => !i.trashed);
+const backlinks = (it) => live().filter((o) => o.id !== it.id && (o.type === 'note' || o.type === 'quote') && o.text.includes(`[[${it.title}]]`));
+
+/* ---------- trash (30-day safety net) ---------- */
+function trashItem(it) { it.trashed = Date.now(); it.pinned = false; persist(); }
+function restoreItem(it) { delete it.trashed; persist(); }
+function emptyTrash() { db.items.filter((i) => i.trashed).forEach(removeItem); render(); toast('Trash emptied'); }
+function openTrashed(it) {
+  openOverlay(el('div', { className: 'modal focus settings' }, el('div', { className: 'side' },
+    el('h2', {}, it.title || 'Untitled'), el('p', { className: 'meta' }, `In Trash since ${new Date(it.trashed).toLocaleDateString()}`),
+    it.text ? el('p', {}, it.text.slice(0, 400)) : '',
+    el('div', { className: 'row' },
+      el('button', { className: 'pill', onclick: () => { restoreItem(it); closeModal(); toast('Restored'); } }, 'Restore'),
+      el('button', { className: 'pill ghost', onclick: () => { trashItem(it); closeModal(); } }, 'Delete forever')))));
+}
+
+/* ---------- related items ---------- */
+const KINDS = ['note', 'link', 'image', 'quote'];
+function relatedEl(it) {
+  const mine = new Set(it.tags || []); const back = backlinks(it);
+  const scored = live().filter((o) => o.id !== it.id).map((o) => ({
+    o, s: (o.tags || []).filter((t) => mine.has(t) && !KINDS.includes(t)).length * 2
+      + (it.color && o.color && colorDist(it.color, o.color) < 60 ? 1 : 0) + (back.includes(o) ? 3 : 0),
+  })).filter((x) => x.s >= 2).sort((a, b) => b.s - a.s).slice(0, 5);
+  if (!scored.length) return null;
+  return el('div', { className: 'related' }, el('span', { className: 'meta' }, 'Related'),
+    ...scored.map(({ o }) => el('span', { className: 'chip', onclick: () => openItem(o) }, (o.title || o.text || o.type).slice(0, 32))));
+}
+
+/* ---------- markdown preview (HTML-escaped first, so notes can never inject markup) ---------- */
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function mdToHtml(src) {
+  const inline = (s) => s.replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[^*])\*([^*]+)\*/g, '$1<i>$2</i>').replace(/\[\[(.+?)\]\]/g, '<a data-note="$1">$1</a>')
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a data-url="$2">$2</a>');
+  let out = '', list = false; const close = () => { if (list) { out += '</ul>'; list = false; } };
+  for (const raw of esc(src).split('\n')) {
+    let m;
+    if ((m = raw.match(/^(#{1,3}) (.*)/))) { close(); out += `<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`; }
+    else if ((m = raw.match(/^[-*] (.*)/))) { if (!list) { out += '<ul>'; list = true; } out += `<li>${inline(m[1])}</li>`; }
+    else if ((m = raw.match(/^&gt; ?(.*)/))) { close(); out += `<blockquote>${inline(m[1])}</blockquote>`; }
+    else if (!raw.trim()) close();
+    else { close(); out += `<p>${inline(raw)}</p>`; }
+  }
+  close(); return out;
+}
+
+/* ---------- small in-app dialog (Electron has no window.prompt) ---------- */
+let pendingAsk = null;
+function ask(title, fields, ok = 'OK') {
+  return new Promise((resolve) => {
+    const inputs = fields.map((f) => el('input', { className: 'field', placeholder: f.label, style: 'width:100%' }));
+    const submit = () => { const v = {}; fields.forEach((f, i) => (v[f.key] = inputs[i].value.trim())); pendingAsk = null; closeModal(); resolve(v); };
+    pendingAsk = resolve;
+    inputs.forEach((i) => (i.onkeydown = (e) => { if (e.key === 'Enter') submit(); }));
+    openOverlay(el('div', { className: 'modal focus settings' }, el('div', { className: 'side' }, el('h2', {}, title),
+      ...fields.map((f, i) => el('div', {}, inputs[i], f.hint ? el('p', { className: 'meta' }, f.hint) : '')),
+      el('div', { className: 'row' }, el('button', { className: 'pill', onclick: submit }, ok), el('button', { className: 'pill ghost', onclick: closeModal }, 'Cancel')))));
+    setTimeout(() => inputs[0].focus(), 30);
+  });
+}
+
+/* ---------- multi-select + bulk actions ---------- */
+function addTag(it, t) { if (it.type === 'note' || it.type === 'quote') { (it.manualTags ||= []).push(t); retag(it); } else it.tags = [...new Set([...(it.tags || []), t])]; }
+function setSelectMode(on) { state.select = on ? new Set() : null; render(); }
+function toggleSelect(it, card) { const s = state.select; s.has(it.id) ? s.delete(it.id) : s.add(it.id); card.classList.toggle('sel'); renderBulk(); }
+function renderBulk() {
+  document.body.classList.toggle('selecting', !!state.select); $('#selectBtn').classList.toggle('on', !!state.select);
+  $('#bulk')?.remove(); if (!state.select) return;
+  const picked = () => db.items.filter((i) => state.select.has(i.id));
+  const b = (t, fn) => el('button', { onclick: fn }, t);
+  const actions = state.view === 'trash'
+    ? [b('Restore', () => { picked().forEach(restoreItem); state.select.clear(); render(); toast('Restored'); }),
+       b('Delete forever', () => { picked().forEach(removeItem); state.select.clear(); render(); })]
+    : [b('★ Pin', () => { const ps = picked(); const pin = ps.some((i) => !i.pinned); ps.forEach((i) => (i.pinned = pin)); persist(); render(); }),
+       b('# Tag', async () => { const v = await ask('Add a tag to the selected items', [{ key: 't', label: 'Tag' }], 'Add'); if (v?.t) { picked().forEach((i) => addTag(i, v.t.toLowerCase())); persist(); toast('Tag added'); } render(); }),
+       b('Trash', () => { picked().forEach(trashItem); state.select.clear(); render(); toast('Moved to Trash'); })];
+  document.body.append(el('div', { id: 'bulk' }, el('b', {}, `${state.select.size} selected`),
+    b('All', () => { visible().forEach((i) => state.select.add(i.id)); render(); }), ...actions, b('Done', () => setSelectMode(false))));
+}
+
+/* ---------- command palette (Ctrl/Cmd + K) ---------- */
+function openPalette() {
+  const input = el('input', { className: 'pal-in', placeholder: 'Type a command, tag, space or item…' });
+  const list = el('div', { className: 'pal-list' });
+  let rows = [], sel = 0;
+  const to = (patch) => () => { state = { ...state, tag: null, space: null, type: null, select: null, ...patch }; };
+  const base = () => [
+    ...[['all', 'Everything'], ['top', 'Top of Mind'], ['serendipity', 'Serendipity'], ['moodboard', 'Moodboards'], ['spaces', 'Spaces'], ['tags', 'Tags'], ['trash', 'Trash']]
+      .map(([v, l]) => ({ label: l, hint: 'go to', run: to({ view: v }) })),
+    { label: 'New note', hint: 'N', run: newNote }, { label: 'Select items', hint: 'S', run: () => setSelectMode(true) },
+    { label: 'Toggle dark mode', hint: 'theme', run: () => $('#themeBtn').click() }, { label: 'New Smart Space', hint: 'space', run: newSpace },
+    { label: 'Settings', hint: 'app', run: openSettings }];
+  const compute = () => {
+    const q = input.value.trim().toLowerCase(); const words = q.split(/\s+/).filter(Boolean);
+    const hit = (s) => words.every((w) => s.toLowerCase().includes(w));
+    const out = base().filter((c) => hit(c.label));
+    db.spaces.filter((s) => hit(`space ${s.name}`)).forEach((s) => out.push({ label: s.name, hint: 'space', run: to({ view: 'spaces', space: s.id }) }));
+    if (q) {
+      const tags = new Set(); live().forEach((i) => i.tags?.forEach((t) => tags.add(t)));
+      [...tags].filter((t) => hit(`tag ${t}`)).slice(0, 5).forEach((t) => out.push({ label: `#${t}`, hint: 'tag', run: to({ view: 'tags', tag: t }) }));
+      live().filter((i) => matches(i, q)).slice(0, 6).forEach((i) => out.push({ label: (i.title || i.text || i.type).slice(0, 60), hint: i.type, run: () => openItem(i) }));
+    }
+    return out.slice(0, 12);
+  };
+  const choose = (i) => { const r = rows[i]; if (!r) return; closeModal(); r.run(); render(); };
+  const paint = () => {
+    rows = compute(); sel = Math.min(sel, Math.max(rows.length - 1, 0));
+    list.replaceChildren(...rows.map((r, i) => el('div', { className: `pal-row${i === sel ? ' on' : ''}`, onclick: () => choose(i) }, el('span', {}, r.label), el('small', {}, r.hint))));
+  };
+  input.oninput = () => { sel = 0; paint(); };
+  input.onkeydown = (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(sel + 1, rows.length - 1); paint(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(sel - 1, 0); paint(); }
+    else if (e.key === 'Enter') choose(sel);
+  };
+  openOverlay(el('div', { className: 'modal pal' }, input, list)); paint(); setTimeout(() => input.focus(), 30);
+}
+
+/* ---------- rendering ---------- */
+function cardEl(it) {
+  const c = el('div', { className: `card ${it.type}${it.pinned ? ' pinned' : ''}` });
+  if (it.image) c.append(el('img', { className: 'cover', src: it.image, loading: 'lazy', onerror() { this.remove(); } }));
+  const pad = el('div', { className: 'pad' });
+  if (it.type !== 'image' && it.type !== 'quote' && it.title) pad.append(el('h3', {}, it.title));
+  const body = it.type === 'note' || it.type === 'quote' ? it.text : it.summary || it.text;
+  if (body) pad.append(el('p', {}, body));
+  const src = [it.site || (it.url && new URL(it.url).hostname), it.kind].filter(Boolean).join(' · ');
+  if (src) pad.append(el('div', { className: 'src' }, src));
+  if (it.tags?.length) pad.append(el('div', { className: 'tags' }, it.tags.slice(0, 4).map((t) => el('span', {}, t))));
+  c.append(pad);
+  c.append(el('button', { className: 'pin', title: 'Top of Mind', onclick: (e) => { e.stopPropagation(); it.pinned = !it.pinned; persist(); render(); } }, '★'));
+  if (it.color) c.append(el('div', { className: 'bar', style: `background:${it.color}` }));
+  if (state.select?.has(it.id)) c.classList.add('sel');
+  c.onclick = () => (state.select ? toggleSelect(it, c) : openItem(it));
+  return c;
+}
+
+function render() {
+  const grid = $('#grid'); grid.replaceChildren(); grid.style.columns = '';
+  document.querySelectorAll('#nav button').forEach((b) => b.classList.toggle('on', b.dataset.view === state.view));
+  const f = $('#filters'); f.replaceChildren();
+  $('#trashBtn').classList.toggle('on', state.view === 'trash'); renderBulk();
+  $('#empty').hidden = live().length > 0 || state.view !== 'all';
+
+  if (state.view === 'serendipity') {
+    const wrap = el('div', { className: 'serendipity' });
+    if (!live().length) wrap.append(el('p', {}, 'Nothing to rediscover yet.'));
+    else {
+      const old = live().sort((a, b) => (a.seen || a.created) - (b.seen || b.created)).slice(0, 8);
+      const it = old[Math.floor(Math.random() * old.length)]; it.seen = Date.now(); dirty.add(it.id); persist();
+      wrap.append(el('p', { className: 'meta' }, 'Something you may have forgotten'), cardEl(it),
+        el('div', { className: 'row', style: 'justify-content:center' },
+          el('button', { className: 'pill', onclick: () => render() }, 'Keep'),
+          el('button', { className: 'pill ghost', onclick: () => { trashItem(it); render(); toast('Moved to Trash'); } }, 'Forget'),
+          el('button', { className: 'pill ghost', onclick: render }, 'Next')));
+    }
+    grid.style.columns = '1'; grid.append(wrap); return;
+  }
+  if (state.view === 'spaces') {
+    f.append(el('button', { className: 'pill', onclick: newSpace }, '+ Smart Space'));
+    db.spaces.forEach((s) => f.append(el('span', { className: `chip${state.space === s.id ? ' on' : ''}`, onclick: () => { state.space = state.space === s.id ? null : s.id; render(); }, oncontextmenu: (e) => { e.preventDefault(); db.spaces = db.spaces.filter((x) => x !== s); state.space = null; persist(); render(); } }, `${s.name}  ·  ${s.rule}`)));
+    if (!state.space) { grid.append(el('p', { className: 'meta', style: 'padding:20px' }, 'Spaces auto-collect everything matching their rule (keywords, tags, or dates like "last month"). Click to open, right-click to delete.')); return; }
+  }
+  if (state.view === 'tags') {
+    const counts = {}; live().forEach((i) => i.tags?.forEach((t) => (counts[t] = (counts[t] || 0) + 1)));
+    Object.entries(counts).sort((a, b) => b[1] - a[1]).forEach(([t, n]) => f.append(el('span', { className: `chip${state.tag === t ? ' on' : ''}`, onclick: () => { state.tag = state.tag === t ? null : t; render(); } }, `${t} ${n}`)));
+  }
+  if (state.view === 'trash') f.append(el('span', { className: 'meta', style: 'align-self:center' }, 'Items here are deleted for good after 30 days.'), el('button', { className: 'pill ghost', onclick: emptyTrash }, 'Empty trash'));
+  if (state.view === 'all') ['note', 'link', 'image', 'quote'].forEach((t) => f.append(el('span', { className: `chip${state.type === t ? ' on' : ''}`, onclick: () => { state.type = state.type === t ? null : t; render(); } }, t + 's')));
+  if (state.view === 'moodboard') {
+    f.append(el('span', { className: 'meta', style: 'align-self:center' }, state.color ? 'Closest to your color first' : 'Sorted by color. Pick a color to build a board:'));
+    PALETTE.forEach((c) => f.append(el('i', { className: `dot${state.color === c ? ' on' : ''}`, style: `background:${c}`, onclick: () => { state.color = state.color === c ? null : c; syncSwatches(); render(); } })));
+  }
+  visible().forEach((it) => grid.append(cardEl(it)));
+  if (state.query) highlight(grid, state.query);
+}
+function highlight(root, q) {
+  const words = dateRange(q).rest.split(/\s+/).filter((w) => w.length > 1).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (!words.length) return; const re = new RegExp(`(${words.join('|')})`, 'gi');
+  root.querySelectorAll('.card h3,.card p').forEach((n) => { if (re.test(n.textContent)) n.innerHTML = n.textContent.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])).replace(re, '<mark>$1</mark>'); re.lastIndex = 0; });
+}
+async function newSpace() {
+  const v = await ask('New Smart Space', [{ key: 'name', label: 'Name' }, { key: 'rule', label: 'Auto-collect items matching…', hint: 'Keywords, tags, or a date like "this month". Leave empty to use the name.' }], 'Create');
+  if (!v || !v.name) return;
+  const name = v.name, rule = v.rule || v.name.toLowerCase();
+  db.spaces.push({ id: uid(), name, rule }); persist(); render();
+}
+
+/* ---------- detail / focus modal ---------- */
+function closeModal() { if (pendingAsk) { pendingAsk(null); pendingAsk = null; } $('#overlay').hidden = true; $('#overlay').replaceChildren(); render(); }
+function openOverlay(modal) {
+  const ov = $('#overlay'); ov.hidden = false; ov.replaceChildren(modal);
+  ov.onclick = (e) => { if (e.target === ov) closeModal(); };
+}
+function openItem(it) {
+  if (it.trashed) return openTrashed(it);
+  const editable = it.type === 'note' || it.type === 'quote';
+  const modal = el('div', { className: `modal${editable ? ' focus' : ''}` });
+  const side = el('div', { className: 'side' });
+
+  if (!editable) {
+    if (it.image) modal.append(el('div', { className: 'media' }, el('img', { src: it.image })));
+    side.append(el('h2', {}, it.title), el('div', { className: 'meta' }, [it.site, it.kind, new Date(it.created).toLocaleDateString()].filter(Boolean).join(' · ')));
+    if (it.summary) side.append(el('div', { className: 'summary' }, el('b', {}, 'SUMMARY '), it.summary));
+    if (it.text) side.append(el('p', {}, it.text));
+    const rel = relatedEl(it); if (rel) side.append(rel);
+    const row = el('div', { className: 'row' });
+    if (it.url) row.append(el('button', { className: 'pill', onclick: () => window.mind.openExternal(it.url) }, 'Open'));
+    if (it.article) row.append(el('button', { className: 'pill ghost', onclick: () => {
+      side.replaceChildren(el('h2', {}, it.title), el('div', { className: 'reader' }, it.article),
+        el('div', { className: 'row' },
+          el('button', { className: 'pill', onclick: () => { const s = getSelection().toString().trim(); s ? saveHighlight(it, s) : toast('Select text in the article first'); } }, 'Save highlight'),
+          el('button', { className: 'pill ghost', onclick: () => openItem(it) }, '← Back')));
+    } }, 'Read'));
+    if (it.color) row.append(el('button', { className: 'pill ghost', onclick: () => { state.color = it.color; state.view = 'moodboard'; closeModal(); syncSwatches(); } }, 'Moodboard'));
+    if (settings.hasKey) row.append(el('button', { className: 'pill ghost', onclick: async () => { toast('Enhancing…'); await enhance(it); openItem(it); } }, '✨ Enhance'));
+    row.append(el('button', { className: 'pill ghost', onclick: () => { trashItem(it); closeModal(); } }, 'Delete'));
+    side.append(row);
+  } else {
+    const title = el('input', { className: 't', placeholder: 'Title', value: it.title || '' });
+    const area = el('textarea', { placeholder: 'Write… link notes with [[Title]]', value: it.text });
+    const bl = el('div', { className: 'backlinks' });
+    const refreshLinks = () => {
+      bl.replaceChildren(); const out = [...it.text.matchAll(/\[\[(.+?)\]\]/g)].map((m) => m[1]);
+      const targets = out.map((t) => live().find((o) => o.title === t)).filter(Boolean);
+      const back = backlinks(it);
+      if (targets.length) bl.append(el('span', { className: 'meta' }, 'Links → '), ...targets.map((t) => el('a', { onclick: () => openItem(t) }, t.title)));
+      if (back.length) bl.append(el('br'), el('span', { className: 'meta' }, 'Linked from ← '), ...back.map((t) => el('a', { onclick: () => openItem(t) }, t.title || 'Untitled')));
+    };
+    const tagrow = el('div', { className: 'row' });
+    const paintTags = () => { tagrow.replaceChildren(...(it.tags || []).map((t) => el('span', { className: 'chip' }, t)), el('input', { className: 'taginput', placeholder: '+ tag', onkeydown(e) { if (e.key === 'Enter' && this.value.trim()) { (it.manualTags ||= []).push(this.value.trim().toLowerCase()); retag(it); persist(); paintTags(); } } })); };
+    const sync = () => { it.title = title.value; it.text = area.value; retag(it); persist(); refreshLinks(); };
+    title.oninput = area.oninput = sync;
+    const row = el('div', { className: 'row' }, el('button', { className: 'pill', onclick: closeModal }, 'Done'));
+    if (settings.hasKey) row.append(el('button', { className: 'pill ghost', onclick: async () => { toast('Enhancing…'); await enhance(it); paintTags(); } }, '✨ Suggest tags'));
+    row.append(el('button', { className: 'pill ghost', onclick: () => { trashItem(it); closeModal(); } }, 'Delete'));
+    const pv = el('div', { className: 'md' }); pv.hidden = true;
+    pv.onclick = (e) => {
+      const a = e.target.closest('a'); if (!a) return;
+      if (a.dataset.url) window.mind.openExternal(a.dataset.url);
+      else { const t = live().find((o) => o.title === a.dataset.note); t ? openItem(t) : toast(`No note titled "${a.dataset.note}"`); }
+    };
+    const pvBtn = el('button', { className: 'pill ghost' }, 'Preview');
+    pvBtn.onclick = () => { const show = pv.hidden; if (show) pv.innerHTML = mdToHtml(area.value); pv.hidden = !show; area.hidden = show; pvBtn.textContent = show ? 'Edit' : 'Preview'; };
+    row.insertBefore(pvBtn, row.children[1] || null);
+    side.append(title, area, pv, bl, tagrow, relatedEl(it) || '', row);
+    refreshLinks(); paintTags(); setTimeout(() => area.focus(), 30);
+  }
+  modal.append(side); openOverlay(modal);
+}
+
+/* ---------- settings: sync, AI key, extension, backup ---------- */
+async function openSettings() {
+  settings = await window.mind.getSettings();
+  const keyIn = el('input', { className: 'field', type: 'password', placeholder: settings.hasKey ? 'Key saved. Paste a new one to replace it' : 'Anthropic API key (optional)' });
+  const sec = (h, ...kids) => el('section', { className: 'sec' }, el('h4', {}, h), ...kids);
+  const btn = (t, fn, ghost = true) => el('button', { className: `pill${ghost ? ' ghost' : ''}`, onclick: fn }, t);
+  const reopen = () => openSettings();
+  const modal = el('div', { className: 'modal focus settings' }, el('div', { className: 'side' },
+    el('h2', {}, 'Settings'),
+    sec('Sync across devices', el('p', { className: 'meta' }, settings.syncDir ? `Syncing through ${settings.syncDir}` : 'Pick a folder that your cloud drive (OneDrive, Dropbox, iCloud…) keeps in sync. Everything stays between your own devices.'),
+      el('div', { className: 'row' }, btn(settings.syncDir ? 'Change folder' : 'Choose folder', async () => { const d = await window.mind.chooseSync(); if (d) { settings = await window.mind.getSettings(); await syncNow(); toast('Sync enabled'); reopen(); } }),
+        settings.syncDir ? btn('Stop syncing', async () => { await window.mind.stopSync(); settings = await window.mind.getSettings(); reopen(); }) : '')),
+    sec('AI summaries & tags', el('p', { className: 'meta' }, 'Optional. With your own Anthropic API key, saved links are summarised and tagged by Claude. The text of those items is sent to Anthropic. The key is encrypted on this computer. Without a key, all enrichment stays local.'),
+      el('div', { className: 'row' }, keyIn, btn('Save key', async () => { const r = await window.mind.setKey(keyIn.value); if (!r.ok) return toast(r.error); settings = await window.mind.getSettings(); toast('Key saved'); reopen(); }, false),
+        settings.hasKey ? btn('Remove', async () => { await window.mind.setKey(''); settings = await window.mind.getSettings(); reopen(); }) : '')),
+    sec('Browser extension', el('p', { className: 'meta' }, `Load the "extension" folder in chrome://extensions (Developer mode), then paste this token into its popup. The app listens on 127.0.0.1:${settings.port} only.`),
+      el('div', { className: 'row' }, el('code', {}, settings.token), btn('Copy', () => { navigator.clipboard.writeText(settings.token); toast('Token copied'); }))),
+    sec('Quick save', el('p', { className: 'meta' }, 'Press Ctrl/⌘ + Shift + M anywhere to save whatever is on your clipboard (text, link or image).')),
+    sec('Your data', el('p', { className: 'meta' }, `Everything is stored in a database on this computer: ${settings.dbPath}. A daily backup is kept in the "backups" folder next to it (last 14 days).`),
+      el('div', { className: 'row' }, btn('Show in folder', () => window.mind.revealDb()))),
+    sec('Backup', el('div', { className: 'row' },
+      btn('Export…', async () => { if (await window.mind.exportBackup(db)) toast('Backup saved'); }),
+      btn('Import…', async () => { const d = await window.mind.importBackup(); if (d && mergeRemote(d)) { persist(); closeModal(); toast('Imported'); } else toast('Nothing to import'); }))),
+    el('div', { className: 'row' }, btn('Done', closeModal, false))));
+  openOverlay(modal);
+}
+
+/* ---------- input handling ---------- */
+const isUrl = (s) => /^https?:\/\/\S+$/i.test(s.trim());
+document.addEventListener('paste', (e) => {
+  if (e.target.closest('input,textarea')) return;
+  const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
+  if (files.length) return files.forEach(saveImage);
+  const t = e.clipboardData?.getData('text') || '';
+  if (isUrl(t)) saveUrl(t.trim()); else if (t.trim()) { saveNote(t.trim()); render(); toast('Note saved'); }
+});
+let dragN = 0;
+addEventListener('dragenter', () => { dragN++; $('#dropzone').hidden = false; });
+addEventListener('dragleave', () => { if (--dragN <= 0) $('#dropzone').hidden = true; });
+addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', (e) => {
+  e.preventDefault(); dragN = 0; $('#dropzone').hidden = true;
+  [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/')).forEach(saveImage);
+  const t = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text');
+  if (t && isUrl(t.split('\n')[0])) saveUrl(t.split('\n')[0]);
+});
+window.mind.onQuickSave((p) => {
+  if (p.image) saveImageData(p.image, 'Clipboard image');
+  else if (isUrl(p.text)) saveUrl(p.text); else { saveNote(p.text); render(); toast('Note saved'); }
+});
+window.mind.onExtSave((p) => {
+  if (p.selection) saveNote(p.selection, '', 'quote', { url: p.url, site: p.title });
+  else if (isUrl(p.url)) return saveUrl(p.url);
+  render(); toast('Saved from browser');
+});
+const search = $('#search');
+search.oninput = () => { state.query = search.value; render(); };
+search.onkeydown = (e) => { if (e.key === 'Enter' && isUrl(search.value)) { saveUrl(search.value.trim()); search.value = ''; state.query = ''; } };
+addEventListener('keydown', (e) => {
+  const typing = e.target.closest('input,textarea');
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
+  if (e.key === 'Escape') { if (!$('#overlay').hidden) closeModal(); else if (state.select) setSelectMode(false); else search.blur(); }
+  if (typing) return;
+  if (e.key.toLowerCase() === 's') { e.preventDefault(); setSelectMode(!state.select); }
+  if (e.key === '/') { e.preventDefault(); search.focus(); }
+  if (e.key.toLowerCase() === 'n') { e.preventDefault(); newNote(); }
+});
+function newNote() { openItem(saveNote('', '')); }
+$('#newNote').onclick = newNote;
+$('#settingsBtn').onclick = openSettings;
+$('#selectBtn').onclick = () => setSelectMode(!state.select);
+$('#trashBtn').onclick = () => { state = { ...state, view: state.view === 'trash' ? 'all' : 'trash', tag: null, space: null, type: null, select: null }; render(); };
+document.querySelectorAll('#nav button').forEach((b) => (b.onclick = () => { state = { ...state, view: b.dataset.view, tag: null, space: null, type: null, select: null, color: b.dataset.view === 'moodboard' ? state.color : state.color }; render(); }));
+function syncSwatches() { document.querySelectorAll('#swatches i').forEach((s) => s.classList.toggle('on', s.dataset.c === state.color)); }
+PALETTE.forEach((c) => { const i = el('i', { style: `background:${c}`, title: 'Search by color', onclick() { state.color = state.color === c ? null : c; syncSwatches(); render(); } }); i.dataset.c = c; $('#swatches').append(i); });
+function applyTheme() { document.documentElement.dataset.theme = db.theme; window.mind.setTheme(db.theme); }
+$('#themeBtn').onclick = () => { db.theme = db.theme === 'dark' ? 'light' : 'dark'; applyTheme(); persist(); };
+
+(async () => {
+  const saved = await window.mind.load(); if (saved) db = { ...db, ...saved, deleted: saved.deleted || {} };
+  db.items.forEach((it) => { if (!it.updated) it.updated = it.created; snap.set(it.id, sigOf(it)); });
+  settings = await window.mind.getSettings();
+  const cutoff = Date.now() - 30 * 864e5; // empty items that sat in Trash for 30 days
+  db.items.filter((i) => i.trashed && i.trashed < cutoff).forEach(removeItem);
+  applyTheme(); render(); syncNow();
+})();

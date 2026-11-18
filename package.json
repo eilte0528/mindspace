@@ -1,0 +1,22 @@
+{
+  "name": "mindspace",
+  "productName": "Mindspace",
+  "version": "1.0.0",
+  "description": "A private, local-first desktop mind for notes, bookmarks, images and ideas",
+  "author": "Mindspace",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "package": "electron-packager . Mindspace --platform=win32 --arch=x64 --out=dist --overwrite --icon=build/icon.ico --app-copyright=Mindspace --ignore=\"^/(dist|build/icon.png)\""
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@electron/packager": "^18.4.4",
+    "@fontsource/caveat": "^5.2.8",
+    "@fontsource/instrument-serif": "^5.2.8",
+    "@fontsource/inter": "^5.2.8",
+    "@fontsource/newsreader": "^5.2.10",
+    "@fontsource/nunito-sans": "^5.2.8",
+    "electron": "^45.3.4"
+  }
+}
