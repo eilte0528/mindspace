@@ -20,7 +20,11 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'mind-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
   { scheme: 'mind-local', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
   { scheme: 'mind-model', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
+  { scheme: 'mind-pdf', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
 ]);
+// The PDF reader (pdf.js) ships inside the app; this serves just its own files (code, fonts, character maps) to the window.
+const pdfjsDir = path.join(__dirname, 'renderer', 'vendor', 'pdfjs');
+const PDFJS_MIME = { '.mjs': 'text/javascript', '.js': 'text/javascript', '.wasm': 'application/wasm', '.bcmap': 'application/octet-stream', '.pfb': 'application/octet-stream', '.ttf': 'font/ttf', '.icc': 'application/octet-stream' };
 // The people/object detection models ship inside the app; this serves just those files (nothing else) to the window.
 const modelDir = path.join(__dirname, 'renderer', 'vendor', 'human', 'models');
 // Local videos you choose are streamed through this scheme (with seeking), so thumbnails can be read from them.
@@ -91,8 +95,13 @@ ipcMain.handle('web:fetch', async (_e, url) => {
       const host = new URL(url).hostname.replace(/^www\./, '');
       let name = ''; try { name = decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() || ''); } catch { /* keep host */ }
       const fileKind = ctype.startsWith('image/') ? 'image' : /pdf/.test(ctype) ? 'pdf' : ctype.startsWith('audio/') ? 'audio' : ctype.startsWith('video/') ? 'video' : '';
+      let pdfFile = '', pdfSize = 0; // a linked PDF is kept as a real file, so it can never disappear from the web
+      if (fileKind === 'pdf' && (+res.headers.get('content-length') || 0) < 120e6) {
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length < 120e6 && buf.subarray(0, 1024).includes('%PDF-')) { pdfFile = media.put(buf, 'pdf'); pdfSize = buf.length; }
+      }
       return { ok: true, title: name || host, image: fileKind === 'image' ? await cacheImage(url) : '', description: '', site: host, type: '', article: '', product: false,
-        fileKind, video: fileKind === 'video' ? { provider: 'Video file', id: name, duration: null } : null };
+        fileKind, pdfFile, pdfSize, video: fileKind === 'video' ? { provider: 'Video file', id: name, duration: null } : null };
     }
     const html = (await res.text()).slice(0, 2_000_000);
     const title = meta(html, 'og:title', 'twitter:title') || decode((html.match(/<title[^>]*>([^<]*)/i) || [])[1] || '').trim();
@@ -174,6 +183,36 @@ ipcMain.handle('ocr:run', async (_e, url) => {
   if (!file || !fs.existsSync(file) || /\.svg$/i.test(file)) return { ok: false };
   try { return { ok: true, ...(await ocr.recognize(fs.readFileSync(file))) }; } catch (e) { return { ok: false, error: String(e.message || e) }; }
 });
+/* ---------- PDFs ---------- */
+const mediaFile = (url, ext) => { const f = media.path(String(url || '').replace(/^mind-media:\/\/f\//, '')); return f && ext.test(f) && fs.existsSync(f) ? f : null; };
+ipcMain.handle('pdf:pick', async () => {
+  const r = await dialog.showOpenDialog({ title: 'Choose PDF files', properties: ['openFile', 'multiSelections'], filters: [{ name: 'PDF documents', extensions: ['pdf'] }] });
+  return r.canceled ? [] : r.filePaths;
+});
+ipcMain.handle('pdf:add', async (_e, p) => {
+  p = String(p || '');
+  if (!/\.pdf$/i.test(p) || !fs.existsSync(p)) return { ok: false, error: 'That is not a PDF file.' };
+  const fd = fs.openSync(p, 'r'), head = Buffer.alloc(1024); const n = fs.readSync(fd, head, 0, 1024, 0); fs.closeSync(fd);
+  if (!head.subarray(0, n).includes('%PDF-')) return { ok: false, error: 'That file does not look like a real PDF.' };
+  try { return { ok: true, ...(await media.putFile(p, 'pdf')), name: path.basename(p), created: fs.statSync(p).mtimeMs }; } catch (e) { return { ok: false, error: `Could not copy it: ${e.message}` }; }
+});
+// Open in the computer's own PDF app, under its real name (our stored copy is named by content).
+ipcMain.handle('pdf:open', async (_e, { url, name }) => {
+  const f = mediaFile(url, /\.pdf$/i); if (!f) return 'The PDF file was not found.';
+  const dir = path.join(app.getPath('temp'), 'Mindspace-open'); fs.mkdirSync(dir, { recursive: true });
+  const safe = (String(name || 'document.pdf').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/(\.pdf)?$/i, '.pdf')).slice(0, 120);
+  const copy = path.join(dir, safe); try { fs.copyFileSync(f, copy); return shell.openPath(copy); } catch { return shell.openPath(f); }
+});
+ipcMain.handle('pdf:reveal', (_e, url) => { const f = mediaFile(url, /\.pdf$/i); if (f) shell.showItemInFolder(f); return !!f; });
+ipcMain.handle('pdf:saveAs', async (_e, { url, name }) => {
+  const f = mediaFile(url, /\.pdf$/i); if (!f) return false;
+  const r = await dialog.showSaveDialog({ defaultPath: String(name || 'document.pdf'), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+  if (r.canceled) return false; fs.copyFileSync(f, r.filePath); return true;
+});
+ipcMain.handle('ocr:data', async (_e, dataUrl) => { // recognise text in a page image the window rendered (for scanned PDFs)
+  const m = /^data:image\/(png|jpeg);base64,(.+)$/.exec(String(dataUrl || '')); if (!m) return { ok: false };
+  try { return { ok: true, ...(await ocr.recognize(Buffer.from(m[2], 'base64'))) }; } catch (e) { return { ok: false, error: String(e.message || e) }; }
+});
 ipcMain.handle('detect:urls', (_e, urls) => (Array.isArray(urls) ? urls : []).map((u) => videoFromUrl(String(u))));
 ipcMain.handle('video:pick', async () => {
   const r = await dialog.showOpenDialog({ title: 'Choose video files', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Videos', extensions: ['mp4', 'webm', 'mov', 'm4v', 'mkv', 'avi'] }] });
@@ -198,9 +237,12 @@ ipcMain.handle('import:pick', async (_e, mode) => {
   const r = await dialog.showOpenDialog({
     title: folder ? 'Choose a folder of notes, images and bookmarks' : 'Choose bookmarks, notes or images to import',
     properties: folder ? ['openDirectory'] : ['openFile', 'multiSelections'],
-    filters: folder ? undefined : [{ name: 'Bookmarks, notes and images', extensions: ['html', 'htm', 'md', 'markdown', 'txt', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp'] }],
+    filters: folder ? undefined : [{ name: 'Bookmarks, notes, images and PDFs', extensions: ['html', 'htm', 'md', 'markdown', 'txt', 'pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp'] }],
   });
-  return r.canceled ? null : scan(r.filePaths, media);
+  if (r.canceled) return null;
+  const res = scan(r.filePaths, media), pdfs = [];
+  for (const f of res.pdfs || []) { try { pdfs.push({ ...(await media.putFile(f.path, 'pdf')), name: f.name, created: f.created }); } catch { /* unreadable PDF: skip it */ } }
+  return { ...res, pdfs };
 });
 ipcMain.handle('export:html', async (_e, { html, name }) => {
   const r = await dialog.showSaveDialog({ defaultPath: `${name}.html`, filters: [{ name: 'Web page', extensions: ['html'] }] });
@@ -272,7 +314,20 @@ if (gotLock) app.whenReady().then(() => { // a second copy must not open the dat
   protocol.handle('mind-media', (req) => {
     const file = media.path(decodeURIComponent(new URL(req.url).pathname.replace(/^\//, '')));
     if (!file || !fs.existsSync(file)) return new Response('not found', { status: 404 });
+    if (/\.pdf$/i.test(file)) { // PDFs can be huge: stream them (with range support) instead of reading them whole
+      return net.fetch(pathToFileURL(file).href, { headers: req.headers.get('range') ? { range: req.headers.get('range') } : {} }).then((r) => {
+        const h = new Headers(r.headers); h.set('content-type', 'application/pdf'); h.set('access-control-allow-origin', '*'); return new Response(r.body, { status: r.status, headers: h });
+      });
+    }
     return new Response(fs.readFileSync(file), { headers: { 'content-type': MIME[path.extname(file).slice(1)] || 'application/octet-stream', 'access-control-allow-origin': '*', 'cache-control': 'max-age=31536000' } });
+  });
+  protocol.handle('mind-pdf', (req) => {
+    const rel = path.normalize(decodeURIComponent(new URL(req.url).pathname).replace(/^\/+/, ''));
+    const file = path.join(pdfjsDir, rel);
+    const type = PDFJS_MIME[path.extname(file).toLowerCase()];
+    if (!type || rel.startsWith('..') || !file.startsWith(pdfjsDir + path.sep)) return new Response('forbidden', { status: 403 }); // nothing outside the reader's own folder
+    if (!fs.existsSync(file)) return new Response('not found', { status: 404 });
+    return new Response(fs.readFileSync(file), { headers: { 'content-type': type, 'access-control-allow-origin': '*', 'cache-control': 'max-age=31536000' } });
   });
   protocol.handle('mind-model', (req) => {
     const name = path.basename(decodeURIComponent(new URL(req.url).pathname));

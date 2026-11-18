@@ -21,6 +21,17 @@ branding or assets.
 - Browser extension (`extension/`) and global quick-save hotkey (`Ctrl+Shift+M`)
 - Daily rolling database backups with automatic recovery
 
+### PDFs
+
+- Drop PDFs onto the window, or use ✦ → "Add PDF files…" (also in `Ctrl+K` and Import). Mindspace keeps its own copy,
+  stored once by content, so moving or deleting the original never breaks anything
+- Each PDF gets its first page as a cover, page count, author, a summary and searchable text. Scanned PDFs (pictures of
+  pages) are read with OCR. Invoices, research papers, résumés and books (ISBN) are recognised and filed for you
+- A link to a PDF is downloaded and kept as a real PDF
+- Built-in reader: page by page, zoom, and Find across the whole file with the matches highlighted. It remembers
+  where you stopped. You can also open it in your PDF app, show the file, or save a copy
+- The library search covers the first ~60,000 characters of each PDF; the reader's Find covers the whole file
+
 ### Detection
 
 Everything runs on your computer; nothing is uploaded.
@@ -83,6 +94,9 @@ The app is written to `dist/Mindspace-win32-x64/Mindspace.exe`.
 
 ## Your data
 
+Images and PDFs are stored as files in `Documents/Mindspace/media` (the database holds only references). The JSON
+backup export includes images but not PDFs, so back that folder up too, or use the sync folder, which copies it.
+
 The database lives at `Documents/Mindspace/mindspace.db`, with daily backups in
 `Documents/Mindspace/backups`. It is never part of this repository.
 
@@ -99,5 +113,6 @@ MIT
 ## Third-party components
 
 - [Human](https://github.com/vladmandic/human) (MIT) with its CenterNet object model and BlazeFace face-detector model, bundled in `renderer/vendor/human`
+- [pdf.js](https://github.com/mozilla/pdf.js) (Apache-2.0), bundled in `renderer/vendor/pdfjs`, for reading PDFs
 - [jsQR](https://github.com/cozmo/jsQR) (Apache-2.0), bundled in `renderer/vendor`
 - [Tesseract.js](https://github.com/naptha/tesseract.js) (Apache-2.0) with English language data, for reading text in images

@@ -61,9 +61,10 @@ async function runImport(mode) {
 }
 async function applyImport(r) {
   const have = new Set(db.items.filter((i) => i.url).map(itemNu));
-  let notes = 0, images = 0, links = 0, skipped = 0;
+  let notes = 0, images = 0, links = 0, skipped = 0, pdfs = 0;
   setStatus('Importing…');
   r.notes.forEach((f) => { saveNote(f.text, f.title, 'note', { created: f.created }); notes++; });
+  (r.pdfs || []).forEach((f) => { addPdfItem(f, { quiet: true, created: f.created }); pdfs++; });
   for (let i = 0; i < r.images.length; i += 8) {
     await Promise.all(r.images.slice(i, i + 8).map(async (f) => {
       const color = await dominantColor(f.image);
@@ -80,7 +81,7 @@ async function applyImport(r) {
   }
   db.items.sort((a, b) => b.created - a.created);
   persist(); setStatus(''); render();
-  toast([notes && `${notes} notes`, images && `${images} images`, links && `${links} links`].filter(Boolean).join(', ') + ' imported' + (skipped ? ` (${skipped} duplicates skipped)` : ''));
+  toast([notes && `${notes} notes`, pdfs && `${pdfs} PDFs`, images && `${images} images`, links && `${links} links`].filter(Boolean).join(', ') + ' imported' + (skipped ? ` (${skipped} duplicates skipped)` : ''));
   enrichQueue(); detectQueue();
   tagVideosByUrl(db.items.filter((i) => i.type === 'link' && !i.trashed)).then(() => { persist(); render(); });
 }

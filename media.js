@@ -6,6 +6,7 @@ const crypto = require('crypto');
 
 const EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg', 'image/avif': 'avif', 'image/bmp': 'bmp' };
 const MIME = Object.fromEntries(Object.entries(EXT).map(([m, e]) => [e, m]));
+MIME.pdf = 'application/pdf'; // PDFs live here too (same content-hash naming), but are never treated as images
 const PREFIX = 'mind-media://f/';
 
 class Media {
@@ -16,6 +17,17 @@ class Media {
     const file = path.join(this.dir, name);
     if (!fs.existsSync(file)) fs.writeFileSync(file, buf);
     return PREFIX + name;
+  }
+
+  // Copy a (possibly huge) file in without loading it into memory. Same content is only ever stored once.
+  async putFile(src, ext) {
+    const hash = await new Promise((res, rej) => {
+      const h = crypto.createHash('sha256');
+      fs.createReadStream(src).on('data', (d) => h.update(d)).on('end', () => res(h.digest('hex').slice(0, 40))).on('error', rej);
+    });
+    const dest = path.join(this.dir, `${hash}.${ext}`), existed = fs.existsSync(dest);
+    if (!existed) { const tmp = `${dest}.part`; await fs.promises.copyFile(src, tmp); await fs.promises.rename(tmp, dest); } // never leaves a half-copied file under the real name
+    return { url: `${PREFIX}${hash}.${ext}`, existed, size: fs.statSync(dest).size };
   }
 
   putDataUrl(url) {
@@ -35,7 +47,7 @@ class Media {
     return `data:${MIME[path.extname(file).slice(1)] || 'application/octet-stream'};base64,${fs.readFileSync(file).toString('base64')}`;
   }
 
-  names() { return fs.readdirSync(this.dir).filter((f) => /^[\w.-]+$/.test(f)); }
+  names() { return fs.readdirSync(this.dir).filter((f) => /^[\w.-]+$/.test(f) && !f.endsWith('.part')); }
 
   stats() {
     let bytes = 0; const names = this.names();

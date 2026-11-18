@@ -276,6 +276,7 @@ function openExplore(btn) {
     ['◐', 'Moodboards', 'Your images, sorted by color', go({ view: 'moodboard' })],
     ['⌖', 'Pick a color from the screen', 'Save any color you see, with its name and codes', pickScreenColor],
     ['▶', 'Add video files…', 'Keep local videos with a thumbnail and length', addVideoFiles],
+    ['▤', 'Add PDF files…', 'Keep PDFs with searchable text and an in-app reader', addPdfFiles],
     ['⏳', 'Seal a time capsule', 'Write to your future self', newCapsule],
     ['✎', 'Focus Room', 'Distraction-free writing with ambient sound', () => openFocusRoom(saveNote('', ''))],
     ['☑', 'Tasks', 'Every checkbox from every note, in one list', go({ view: 'tasks' })],

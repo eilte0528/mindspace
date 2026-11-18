@@ -109,7 +109,7 @@ const isTextItem = (it) => it.type === 'note' || it.type === 'quote' || it.type 
 const tokens = (s) => new Set(s.toLowerCase().match(/[a-z0-9]+/g) || []);
 function classify(it) {
   const secs = sectionList(), scores = new Map(), add = (id, n) => scores.set(id, (scores.get(id) || 0) + n);
-  const text = isSealed(it) ? '' : it.text || it.ocr || '';
+  const text = isSealed(it) ? '' : it.text || it.ocr || (it.pdfText ? it.pdfText.slice(0, 3000) : '');
   const title = (it.title || '').toLowerCase(), body = `${title} ${it.summary || ''} ${text.slice(0, 2500)}`.toLowerCase();
   const bodyTok = tokens(body), titleTok = tokens(title), tagTok = tokens((it.tags || []).join(' '));
   let host = ''; try { host = new URL(it.url).hostname.replace(/^www\./, '').toLowerCase(); } catch { /* no url */ }
@@ -124,6 +124,10 @@ function classify(it) {
   (it.objects || []).forEach((o) => { const inf = OBJ_INFO[o.label]; if (inf && inf.section) add(inf.section, inf.weight); }); // books, food, animals, vehicles…
   if (it.isbn) add('reading', 4);                                                     // anything carrying a book number
   if (it.detected && it.detected.video) add('video', 4);                             // screenshots of a video player
+  if (it.pdfKind === 'invoice') add('finance', 4);                                    // PDFs: what the document turned out to be
+  if (it.pdfKind === 'paper') add('learning', 4);
+  if (it.pdfKind === 'book') add('reading', 4);
+  if (it.pdfKind === 'resume') add('work', 3);
   if (host) secs.forEach((s) => (s.domains || []).forEach((d) => { if (host === d || host.endsWith(`.${d}`)) add(s.id, 6); }));
   if (it.kind === 'product') add('shopping', 5);
   if (it.kind === 'video') add('video', 5);
@@ -139,7 +143,7 @@ function classify(it) {
   let best = null, top = 0;
   scores.forEach((v, id) => { if (v > top && secs.some((s) => s.id === id)) { top = v; best = id; } });
   if (best && top >= 2) return best;
-  return it.type === 'image' ? 'visuals' : it.type === 'quote' ? 'ideas' : 'inbox';
+  return it.type === 'image' ? 'visuals' : it.type === 'quote' ? 'ideas' : it.pdf ? 'reading' : 'inbox';
 }
 function autoSection(it) {
   if (it.sectionAuto === false) return false;

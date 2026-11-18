@@ -18,7 +18,7 @@ const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 
 
 /* ---------- persistence + change stamping (drives folder sync) ---------- */
 const snap = new Map();
-const sigOf = (it) => { const { updated, seen, article, ...rest } = it; return JSON.stringify(rest); }; // article text never changes after saving, so skip it: keeps saves fast with huge libraries
+const sigOf = (it) => { const { updated, seen, article, pdfText, ...rest } = it; return JSON.stringify(rest); }; // article text never changes after saving, so skip it: keeps saves fast with huge libraries
 const dirty = new Set(); // ids to upsert into the database
 const gone = new Set();  // ids to delete from the database
 function stamp() { db.items.forEach((it) => { const s = sigOf(it); if (snap.get(it.id) !== s) { snap.set(it.id, s); it.updated = Date.now(); dirty.add(it.id); } }); }
@@ -140,7 +140,7 @@ async function saveUrl(url) {
     if (m.image) item.color = await dominantColor(m.image);
   } else { item.tags = ['link', new URL(url).hostname.replace(/^www\./, '').split('.')[0]]; await tagVideoByUrl(item); }
   autoSection(item); db.items.unshift(item); persist(); render(); toast(`Saved to ${sectionById(sectionOf(item)).name}`);
-  enhance(item, true); detectQueue();
+  enhance(item, true); detectQueue(); pdfQueue();
 }
 async function saveImageData(data, name) {
   const url = (await window.mind.storeImage(data)) || data; // saved as a file on disk, never inside the database
@@ -187,7 +187,7 @@ function dateRange(q) {
 function matches(it, q) {
   const { rest, range } = dateRange(q);
   if (range && !(it.created >= range[0] && it.created < range[1])) return false;
-  const hay = `${it.title} ${isSealed(it) ? '' : it.text} ${it.url || ''} ${it.site || ''} ${it.summary || ''} ${(it.tags || []).join(' ')} ${it.type} ${it.kind || ''} ${sectionById(sectionOf(it)).name} ${it.ocr || ''} ${it.author || ''} ${it.imageKind || ''} ${it.video ? it.video.provider : ''}`.toLowerCase();
+  const hay = `${it.title} ${isSealed(it) ? '' : it.text} ${it.url || ''} ${it.site || ''} ${it.summary || ''} ${(it.tags || []).join(' ')} ${it.type} ${it.kind || ''} ${sectionById(sectionOf(it)).name} ${it.ocr || ''} ${it.pdfText || ''} ${it.author || ''} ${it.imageKind || ''} ${it.video ? it.video.provider : ''}`.toLowerCase();
   return rest.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w) || colorMatches(it, w)); // a color word like "blue" also finds blue-looking items
 }
 function visible() {
@@ -302,7 +302,7 @@ function openPalette() {
     { label: 'Constellation', hint: 'explore', run: to({ view: 'graph' }) }, { label: 'Mind weather', hint: 'explore', run: to({ view: 'insights' }) },
     { label: 'Seal a time capsule', hint: 'new', run: newCapsule }, { label: 'Focus Room', hint: 'write', run: () => openFocusRoom(saveNote('', '')) },
     { label: 'Export view as a web page', hint: 'share', run: exportPage },
-    { label: 'Pick a color from the screen', hint: 'detect', run: pickScreenColor }, { label: 'Add video files…', hint: 'video', run: addVideoFiles },
+    { label: 'Pick a color from the screen', hint: 'detect', run: pickScreenColor }, { label: 'Add video files…', hint: 'video', run: addVideoFiles }, { label: 'Add PDF files…', hint: 'pdf', run: addPdfFiles },
     { label: 'Find quotes in my notes', hint: 'detect', run: findQuotesInNotes }, { label: 'Re-scan images and text (colors, kinds, OCR)', hint: 'detect', run: rescanAll },
     { label: 'Sections', hint: 'go to', run: to({ view: 'sections', section: null }) },
     ...sectionList().map((s) => ({ label: `Section: ${s.name}`, hint: s.icon, run: to({ view: 'sections', section: s.id }) })),
@@ -440,6 +440,7 @@ function openItem(it) {
     const row = el('div', { className: 'row' });
     if (it.url) row.append(el('button', { className: 'pill', onclick: () => window.mind.openExternal(it.url) }, 'Open'));
     if (it.localPath) row.append(el('button', { className: 'pill', onclick: async () => { const err = await window.mind.openPath(it.localPath); if (err) toast(err); } }, '▶ Play'));
+    if (it.pdf && it.pdf.file) pdfButtons(it).forEach((b) => row.append(b));
     if (it.article) row.append(el('button', { className: 'pill ghost', onclick: () => {
       side.replaceChildren(el('h2', {}, it.title), el('div', { className: 'reader' }, it.article),
         el('div', { className: 'row' },
@@ -549,6 +550,7 @@ addEventListener('drop', (e) => {
   e.preventDefault(); dragN = 0; $('#dropzone').hidden = true;
   [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/')).forEach(saveImage);
   [...e.dataTransfer.files].filter((f) => f.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|mkv|avi)$/i.test(f.name)).forEach((f) => addLocalVideo(window.mind.pathForFile(f)));
+  [...e.dataTransfer.files].filter((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name)).forEach((f) => addPdfPath(window.mind.pathForFile(f)));
   const t = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text');
   if (t && isUrl(t.split('\n')[0])) saveUrl(t.split('\n')[0]);
 });
@@ -598,4 +600,5 @@ $('#themeBtn').onclick = () => { db.theme = db.theme === 'dark' ? 'light' : 'dar
   sortItems(db.items.filter((i) => !i.section)); // sort anything saved before sections existed
   detectTextAll(); detectQueue(); // colors, kinds and text for anything saved before detection existed
   tagVideosByUrl(db.items.filter((i) => i.type === 'link' && !i.trashed)).then(() => persist());
+  pdfQueue(); // finish reading any PDFs that were added but not yet processed
 })();

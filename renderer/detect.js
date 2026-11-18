@@ -239,6 +239,10 @@ function applyWebDetection(it, m) {
   else if (m.price || m.product) it.kind = 'product';
   else if (m.readMin >= 3) it.kind = 'article';
   else if (isRepoUrl(it.url)) it.kind = 'repo';
+  if (m.pdfFile) { // a linked PDF is kept as a real file and read like any other PDF
+    it.pdf = { file: m.pdfFile, name: m.title || 'document.pdf', size: m.pdfSize || 0, pages: 0, done: false, autoTitle: true };
+    it.title = String(it.title || '').replace(/\.pdf$/i, '');
+  }
   if (m.price) { it.price = m.price; addDetectTag(it, 'price'); }
   if (m.author) it.author = m.author;
   if (m.published) it.published = m.published;
@@ -359,8 +363,8 @@ async function detectQueue() {
   } finally { detecting = false; setStatus(''); if ($('#overlay').hidden) render(); }
 }
 function rescanAll() {
-  db.items.forEach((i) => { delete i.analyzed; delete i.ocrDone; delete i.det; delete i.objDone; });
-  persist(); toast('Re-scanning everything in the background…'); detectTextAll(); detectQueue();
+  db.items.forEach((i) => { delete i.analyzed; delete i.ocrDone; delete i.det; delete i.objDone; if (i.pdf) i.pdf.done = false; }); // PDFs are re-read too
+  persist(); toast('Re-scanning everything in the background…'); detectTextAll(); detectQueue(); pdfQueue();
 }
 
 /* =====================================================================
@@ -386,6 +390,10 @@ function detectChipsEl(it) {
   if (it.readMin) chip(`${it.readMin} min read`);
   if (it.video && !it.video.duration && it.video.provider !== 'Local file') chip(it.video.provider);
   if (it.type === 'image' && it.imageKind) chip(it.imageKind);
+  if (it.pdf) {
+    chip('PDF', 'price'); if (it.pdf.pages) chip(`${it.pdf.pages} page${it.pdf.pages === 1 ? '' : 's'}`); if (it.pdf.size) chip(fmtBytes(it.pdf.size));
+    if (it.pdf.lastPage > 1) chip(`on p. ${it.pdf.lastPage}`); if (it.pdfKind) chip(it.pdfKind); if (!it.pdf.done) chip('reading…');
+  }
   if (it.people) chip(`${it.people} ${it.people === 1 ? 'person' : 'people'}`);
   (it.objects || []).slice(0, 3).forEach((o) => chip(o.count > 1 ? `${o.count} ${o.label}s` : o.label));
   if (it.isbn) chip('book · ISBN');
@@ -424,6 +432,7 @@ function detectedPanel(it) {
   if (it.qr) rows.push(el('div', { className: 'drow' }, el('span', { className: 'meta' }, 'QR code'), el('span', { className: 'qrtext' }, it.qr),
     el('button', { className: 'sw', onclick: () => { navigator.clipboard?.writeText(it.qr).catch(() => {}); toast('Copied'); } }, 'copy'),
     /^https?:\/\/\S+$/i.test(it.qr) ? el('button', { className: 'sw', onclick: () => { closeModal(); saveUrl(it.qr); } }, 'save link') : ''));
+  pdfRows(it).forEach((r) => rows.push(r));
   const sim = similarTo(it);
   if (sim.length) add('Looks similar', el('span', { className: 'related' }, sim.map((o) => el('span', { className: 'chip', onclick: () => openItem(o) }, (o.title || o.type).slice(0, 26)))));
   if (it.ocr) rows.push(el('details', { className: 'ocr' }, el('summary', {}, 'Text found in this image'), el('pre', {}, it.ocr),

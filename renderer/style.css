@@ -321,3 +321,27 @@ details.ocr pre{white-space:pre-wrap;font:400 12.5px/1.55 ui-monospace,Consolas,
 .box span{position:absolute;left:-2px;top:-20px;background:var(--accent);color:#fff;font:600 11px var(--body);padding:1px 6px;border-radius:4px;white-space:nowrap}
 .box.face span{background:#22c55e}
 .qrtext{font:400 12.5px ui-monospace,Consolas,monospace;background:var(--card);border-radius:8px;padding:2px 8px;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ---------- PDFs and the in-app reader ---------- */
+#pdfview{position:fixed;inset:0;z-index:100;background:var(--bg);display:flex;flex-direction:column}
+.pv-bar{display:flex;align-items:center;gap:8px;padding:10px 160px 10px 16px;border-bottom:1px solid var(--line);background:var(--card);flex-wrap:nowrap;-webkit-app-region:drag}
+.pv-bar>*{-webkit-app-region:no-drag}
+.pv-title{font:italic 400 24px var(--display);max-width:26vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0 8px}
+.pv-btn{min-width:36px;height:34px;padding:0 12px;border-radius:99px;border:1px solid var(--line);font:600 15px var(--head);white-space:nowrap}
+.pv-btn:hover{border-color:var(--accent);color:var(--accent)}
+.pv-num{width:58px;height:34px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--text);text-align:center;font:inherit;outline:0}
+.pv-of{color:var(--muted);white-space:nowrap}
+.pv-find{flex:1;min-width:120px;max-width:340px;height:34px;border:1px solid var(--line);border-radius:99px;padding:0 16px;background:var(--bg);color:var(--text);font:400 19px var(--display);outline:0;margin-left:auto}
+.pv-find:focus{border-color:var(--accent)}
+.pv-stage{flex:1;display:flex;min-height:0}
+.pv-side{width:280px;flex-shrink:0;overflow:auto;border-right:1px solid var(--line);background:var(--card);padding:10px}
+.pv-side[hidden]{display:none}
+.pv-sh{font:500 19px var(--hand);color:var(--accent);margin:2px 4px 8px}
+.pv-hit{padding:8px 10px;border-radius:10px;cursor:pointer;font:400 12.5px/1.45 var(--body);color:var(--muted)}
+.pv-hit:hover{background:var(--accent-soft)}
+.pv-hit b{color:var(--text)}
+.pv-scroll{flex:1;overflow:auto;padding:24px;display:flex;justify-content:flex-start;background:color-mix(in srgb,var(--bg) 82%,#000 6%)}
+.pv-page{position:relative;margin:0 auto;box-shadow:0 8px 40px rgba(0,0,0,.18);background:#fff;flex-shrink:0}
+.pv-page canvas{display:block}
+.pv-hl{position:absolute;inset:0;pointer-events:none}
+.pv-hl i{position:absolute;background:rgba(255,200,0,.38);border-radius:2px;mix-blend-mode:multiply}

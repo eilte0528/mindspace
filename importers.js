@@ -34,12 +34,13 @@ function walk(paths) {
 }
 
 function scan(paths, media) {
-  const res = { notes: [], images: [], bookmarks: [] };
+  const res = { notes: [], images: [], bookmarks: [], pdfs: [] };
   for (const { p, st } of walk(paths)) {
     const ext = path.extname(p).slice(1).toLowerCase(), name = path.basename(p, path.extname(p));
     try {
       if (NOTE_EXT.has(ext)) res.notes.push({ title: name, text: fs.readFileSync(p, 'utf8'), created: st.mtimeMs });
       else if (IMG_EXT.has(ext)) res.images.push({ title: name, image: media.put(fs.readFileSync(p), ext === 'jpeg' ? 'jpg' : ext), created: st.mtimeMs });
+      else if (ext === 'pdf') res.pdfs.push({ path: p, name: path.basename(p), created: st.mtimeMs });
       else if (ext === 'html' || ext === 'htm') {
         const html = fs.readFileSync(p, 'utf8');
         if (/NETSCAPE-Bookmark|<DT><A/i.test(html)) res.bookmarks.push(...parseBookmarks(html));

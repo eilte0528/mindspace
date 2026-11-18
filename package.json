@@ -20,7 +20,8 @@
     "@vladmandic/human": "^3.3.6",
     "@vladmandic/human-models": "^3.0.4",
     "electron": "^45.3.4",
-    "jsqr": "^1.4.0"
+    "jsqr": "^1.4.0",
+    "pdfjs-dist": "^6.5.438"
   },
   "dependencies": {
     "@tesseract.js-data/eng": "^1.0.0",
