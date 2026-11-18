@@ -5,3 +5,7 @@ dist/
 *.db-shm
 *.damaged-*
 .claude/
+
+# extension signing key and packed build (never publish the key)
+*.pem
+*.crx

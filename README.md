@@ -11,7 +11,8 @@ branding or assets.
 
 - Save links (title, image, summary, reader view), images, notes and highlights
 - Local auto-tagging, summaries and dominant-color detection
-- Search by keyword, tag, type, site, date ("last month") and color
+- Search by meaning, keyword, tag, type, site, date ("last month") and color: ranked results, related words ("dessert" finds cake), "quoted phrases", and close matches when nothing fits exactly. Runs on this computer, no model download
+- Related cards by shared meaning, and automatic tags that include repeated two-word phrases
 - Smart Spaces that auto-collect items by rule
 - Top of Mind pins, Serendipity (rediscover old items), Moodboards
 - `[[wiki links]]` with backlinks, Markdown preview, related items
