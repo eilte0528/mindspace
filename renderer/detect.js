@@ -198,6 +198,7 @@ function detectText(it) {
   const cols = findColorCodes(text);
   if (cols.length) { it.textColors = cols.slice(0, 8); if (!it.palette) it.color = it.color || cols[0]; addDetectTag(it, 'color'); } else delete it.textColors;
   const sc = detectScript(text); if (sc) { it.script = sc; addDetectTag(it, sc); } else delete it.script;
+  const isbn = findIsbn(text); if (isbn) { it.isbn = isbn; addDetectTag(it, 'book'); } else delete it.isbn;
   return true;
 }
 async function detectTextAll() {
@@ -316,6 +317,9 @@ function applyAnalysis(it, a) {
 }
 async function analyzeItem(it) {
   try { const a = await analyzeImage(it.image, it.title || ''); if (a) applyAnalysis(it, a); else it.analyzed = 1; } catch { it.analyzed = 1; }
+  if (it.type === 'image' && !/\.svg$/i.test(it.image || '')) { // QR codes: decoded here, never opened automatically
+    try { const qr = await scanQr(it.image); if (qr) { it.qr = qr; addDetectTag(it, 'qr-code'); it.detected = { ...(it.detected || {}), qr: true }; } } catch { /* no code found */ }
+  }
 }
 function cleanOcr(text, conf) {
   const t = String(text || '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -331,6 +335,7 @@ function applyOcr(it, r) {
   if (code.isCode) { addDetectTag(it, 'code-screenshot'); if (code.lang) addDetectTag(it, code.lang); it.detected = { ...(it.detected || {}), code: code.lang || true }; }
   const q = detectQuote(text);
   if (q) { addDetectTag(it, 'quote'); it.detected = { ...(it.detected || {}), quote: q }; if (q.author) it.author = q.author; }
+  applyOcrExtras(it, text); // book numbers (ISBN) and video-player screenshots
 }
 let detecting = false;
 async function detectQueue() {
@@ -342,6 +347,10 @@ async function detectQueue() {
         setStatus(`Analyzing images… ${db.items.filter(needsAnalysis).length} left`);
         await Promise.all(batch.map(analyzeItem)); persist(); if (++round % 10 === 0 && $('#overlay').hidden) render(); continue;
       }
+      if (objectsEnabled() && !objectsBroken) {
+        const o = db.items.find(needsObjects);
+        if (o) { setStatus(`Finding people and objects… ${db.items.filter(needsObjects).length} left`); await runObjects(o); persist(); if (++round % 5 === 0 && $('#overlay').hidden) render(); continue; }
+      }
       if (!ocrEnabled()) break;
       const next = db.items.find(needsOcr); if (!next) break;
       setStatus(`Reading text in images… ${db.items.filter(needsOcr).length} left`);
@@ -350,7 +359,7 @@ async function detectQueue() {
   } finally { detecting = false; setStatus(''); if ($('#overlay').hidden) render(); }
 }
 function rescanAll() {
-  db.items.forEach((i) => { delete i.analyzed; delete i.ocrDone; delete i.det; });
+  db.items.forEach((i) => { delete i.analyzed; delete i.ocrDone; delete i.det; delete i.objDone; });
   persist(); toast('Re-scanning everything in the background…'); detectTextAll(); detectQueue();
 }
 
@@ -377,6 +386,11 @@ function detectChipsEl(it) {
   if (it.readMin) chip(`${it.readMin} min read`);
   if (it.video && !it.video.duration && it.video.provider !== 'Local file') chip(it.video.provider);
   if (it.type === 'image' && it.imageKind) chip(it.imageKind);
+  if (it.people) chip(`${it.people} ${it.people === 1 ? 'person' : 'people'}`);
+  (it.objects || []).slice(0, 3).forEach((o) => chip(o.count > 1 ? `${o.count} ${o.label}s` : o.label));
+  if (it.isbn) chip('book · ISBN');
+  if (it.qr) chip('QR code');
+  if (it.detected?.video) chip('video player');
   if (it.detected?.quote) chip('contains a quote');
   if (it.detected?.code) chip('code screenshot');
   if (it.textColors?.length) chips.push(el('span', { className: 'dots' }, it.textColors.slice(0, 6).map((h) => el('i', { title: `${nearestColor(h).name} ${h}`, style: `background:${h}` }))));
@@ -401,6 +415,15 @@ function detectedPanel(it) {
   if (it.palette?.length) add('Colors', el('span', { className: 'pal' }, it.palette.map((p) => swatchBtn(p.hex))));
   if (it.textColors?.length) add('Color codes', el('span', { className: 'pal' }, it.textColors.map(swatchBtn)));
   if (it.detected?.quote) add('Quote in image', `“${it.detected.quote.text.slice(0, 160)}”${it.detected.quote.author ? ` — ${it.detected.quote.author}` : ''}`);
+  if (it.type === 'image' && it.objDone === 1) {
+    if (it.people) add('People', `${it.people} ${it.people === 1 ? 'person' : 'people'}${it.faces ? `, ${it.faces} ${it.faces === 1 ? 'face' : 'faces'}` : ''}`);
+    if (it.objects && it.objects.length) add('Also in the image', el('span', { className: 'related' }, it.objects.map((o) => el('span', { className: 'chip' }, o.count > 1 ? `${o.count} × ${o.label}` : o.label))));
+    if (it.boxes && it.boxes.length) add('Detections', el('button', { className: 'pill ghost', onclick() { const m = this.closest('.modal'); m.classList.toggle('showboxes'); this.textContent = m.classList.contains('showboxes') ? 'Hide outlines' : 'Show outlines'; } }, 'Show outlines'));
+  }
+  if (it.isbn) add('Book', el('span', {}, `ISBN ${it.isbn} `, el('button', { className: 'sw', onclick: () => { navigator.clipboard?.writeText(it.isbn).catch(() => {}); toast('ISBN copied'); } }, 'copy')));
+  if (it.qr) rows.push(el('div', { className: 'drow' }, el('span', { className: 'meta' }, 'QR code'), el('span', { className: 'qrtext' }, it.qr),
+    el('button', { className: 'sw', onclick: () => { navigator.clipboard?.writeText(it.qr).catch(() => {}); toast('Copied'); } }, 'copy'),
+    /^https?:\/\/\S+$/i.test(it.qr) ? el('button', { className: 'sw', onclick: () => { closeModal(); saveUrl(it.qr); } }, 'save link') : ''));
   const sim = similarTo(it);
   if (sim.length) add('Looks similar', el('span', { className: 'related' }, sim.map((o) => el('span', { className: 'chip', onclick: () => openItem(o) }, (o.title || o.type).slice(0, 26)))));
   if (it.ocr) rows.push(el('details', { className: 'ocr' }, el('summary', {}, 'Text found in this image'), el('pre', {}, it.ocr),

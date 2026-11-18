@@ -31,6 +31,8 @@ const DEFAULT_SECTIONS = [
   { id: 'work', name: 'Work', icon: '💼', keywords: ['meeting', 'project', 'client', 'deadline', 'roadmap', 'strategy', 'proposal', 'report', 'agenda', 'standup', 'okr'], domains: ['notion.so', 'linear.app', 'atlassian.net', 'slack.com'] },
   { id: 'ideas', name: 'Ideas & quotes', icon: '💡', keywords: ['idea', 'thought', 'brainstorm', 'concept', 'someday', 'what if', 'dream', 'vision', 'quote'], domains: [] },
   { id: 'visuals', name: 'Visuals', icon: '🖼️', keywords: ['screenshot', 'screen shot', 'photo', 'wallpaper', 'sketch', 'artwork', 'meme', 'diagram'], domains: [] },
+  { id: 'people', name: 'People', icon: '👥', keywords: ['family', 'friends', 'birthday', 'wedding', 'portrait', 'selfie', 'party'], domains: [] },
+  { id: 'nature', name: 'Nature & animals', icon: '🌿', keywords: ['nature', 'forest', 'mountain', 'ocean', 'wildlife', 'flowers', 'pet', 'puppy', 'kitten'], domains: [] },
   { id: 'inbox', name: 'Unsorted', icon: '📥', keywords: [], domains: [] },
 ];
 
@@ -118,6 +120,10 @@ function classify(it) {
   if (it.textColors && it.textColors.length) add('design', 4);                       // notes holding color codes
   if (it.imageKind === 'logo' || it.imageKind === 'illustration') add('design', 3);
   if (it.imageKind === 'document') add('work', 2);
+  if (it.people) add('people', 4);                                                    // pictures with people in them
+  (it.objects || []).forEach((o) => { const inf = OBJ_INFO[o.label]; if (inf && inf.section) add(inf.section, inf.weight); }); // books, food, animals, vehicles…
+  if (it.isbn) add('reading', 4);                                                     // anything carrying a book number
+  if (it.detected && it.detected.video) add('video', 4);                             // screenshots of a video player
   if (host) secs.forEach((s) => (s.domains || []).forEach((d) => { if (host === d || host.endsWith(`.${d}`)) add(s.id, 6); }));
   if (it.kind === 'product') add('shopping', 5);
   if (it.kind === 'video') add('video', 5);

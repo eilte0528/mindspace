@@ -430,7 +430,7 @@ function openItem(it) {
   const side = el('div', { className: 'side' });
 
   if (!editable) {
-    if (it.image) modal.append(el('div', { className: 'media' }, el('img', { src: it.image })));
+    if (it.image) modal.append(el('div', { className: 'media' }, imageWithBoxes(it)));
     side.append(el('h2', {}, it.title), el('div', { className: 'meta' }, [it.site, it.kind, new Date(it.created).toLocaleDateString()].filter(Boolean).join(' · ')));
     if (it.summary) side.append(el('div', { className: 'summary' }, el('b', {}, 'SUMMARY '), it.summary));
     if (it.text) side.append(el('p', {}, it.text));
@@ -499,6 +499,7 @@ async function openSettings() {
   settings = await window.mind.getSettings();
   const st = await window.mind.getStats();
   const statText = `${st.total.toLocaleString()} items (${Object.entries(st.byType).map(([t, n]) => `${n.toLocaleString()} ${t}${n === 1 ? '' : 's'}`).join(', ') || 'none yet'}), ${st.media.files.toLocaleString()} image files, ${fmtBytes(st.dbBytes + st.media.bytes)} on disk`;
+  const objBox = el('input', { type: 'checkbox', checked: objectsEnabled(), onchange() { try { localStorage.setItem('objects', this.checked ? 'on' : 'off'); } catch { /* storage unavailable */ } if (this.checked) detectQueue(); } });
   const ocrBox = el('input', { type: 'checkbox', checked: ocrEnabled(), onchange() { try { localStorage.setItem('ocr', this.checked ? 'on' : 'off'); } catch { /* storage unavailable */ } if (this.checked) detectQueue(); } });
   const keyIn = el('input', { className: 'field', type: 'password', placeholder: settings.hasKey ? 'Key saved. Paste a new one to replace it' : 'Anthropic API key (optional)' });
   const sec = (h, ...kids) => el('section', { className: 'sec' }, el('h4', {}, h), ...kids);
@@ -515,7 +516,8 @@ async function openSettings() {
     sec('Browser extension', el('p', { className: 'meta' }, `Load the "extension" folder in chrome://extensions (Developer mode), then paste this token into its popup. The app listens on 127.0.0.1:${settings.port} only.`),
       el('div', { className: 'row' }, el('code', {}, settings.token), btn('Copy', () => { navigator.clipboard.writeText(settings.token); toast('Token copied'); }))),
     sec('Image detection', el('p', { className: 'meta' }, 'Mindspace works out what kind of picture each image is, pulls out its colors, finds similar images, and can read any text inside. All of it happens on this computer; nothing is uploaded.'),
-      el('div', { className: 'row' }, el('label', { className: 'row' }, ocrBox, ' Read text inside images (uses some CPU in the background)'), btn('Re-scan everything', () => { closeModal(); rescanAll(); }))),
+      el('div', { className: 'row' }, el('label', { className: 'row' }, objBox, ' Find people, faces and objects in images (counts only, nobody is identified)'),
+        el('label', { className: 'row' }, ocrBox, ' Read text inside images (uses some CPU in the background)'), btn('Re-scan everything', () => { closeModal(); rescanAll(); }))),
     sec('Quick save',el('p', { className: 'meta' }, 'Press Ctrl/⌘ + Shift + M anywhere to save whatever is on your clipboard (text, link or image).')),
     sec('Your data', el('p', { className: 'meta' }, `Everything is stored on this computer with no limit on how much you save except your free disk space. Right now: ${statText}. Database: ${settings.dbPath}. A daily backup is kept in the "backups" folder next to it (last 14 days).`),
       el('div', { className: 'row' }, btn('Show in folder', () => window.mind.revealDb()),

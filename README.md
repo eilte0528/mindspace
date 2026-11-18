@@ -28,6 +28,11 @@ Everything runs on your computer; nothing is uploaded.
 - **Images:** type (screenshot, photo, illustration, logo, document), size and orientation, a five-colour palette with
   colour names, near-duplicate finding, and offline text recognition (OCR, English) that makes text inside images
   searchable and files code screenshots under Code and quote pictures under Ideas & quotes
+- **People, faces and objects:** finds whether and where people appear (counts and outline boxes only, nobody is
+  identified, no face data is kept), plus books, laptops, food, animals, vehicles and about 70 other everyday things,
+  all offline. Pictures are filed under People, Reading, Food, Nature & animals or Travel accordingly
+- **Books, QR codes, video players:** ISBN numbers in notes and photos, QR codes decoded from pictures (never opened
+  automatically), and screenshots of a video player recognised from their time readout
 - **Quotes:** pasted quotes (`“…” — Author`, `> blockquotes`) are saved as quotes with their author
 - **Videos:** links to YouTube, Vimeo, TikTok, Twitch, Loom and others (provider, length, channel), plus local video
   files with a thumbnail and length
@@ -90,3 +95,9 @@ only listens on `127.0.0.1`.
 ## License
 
 MIT
+
+## Third-party components
+
+- [Human](https://github.com/vladmandic/human) (MIT) with its CenterNet object model and BlazeFace face-detector model, bundled in `renderer/vendor/human`
+- [jsQR](https://github.com/cozmo/jsQR) (Apache-2.0), bundled in `renderer/vendor`
+- [Tesseract.js](https://github.com/naptha/tesseract.js) (Apache-2.0) with English language data, for reading text in images

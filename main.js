@@ -19,7 +19,10 @@ app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 protocol.registerSchemesAsPrivileged([
   { scheme: 'mind-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
   { scheme: 'mind-local', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+  { scheme: 'mind-model', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
 ]);
+// The people/object detection models ship inside the app; this serves just those files (nothing else) to the window.
+const modelDir = path.join(__dirname, 'renderer', 'vendor', 'human', 'models');
 // Local videos you choose are streamed through this scheme (with seeking), so thumbnails can be read from them.
 // Only files you picked or dropped are served, and only if they are real video files.
 const localVideos = new Map();
@@ -270,6 +273,13 @@ if (gotLock) app.whenReady().then(() => { // a second copy must not open the dat
     const file = media.path(decodeURIComponent(new URL(req.url).pathname.replace(/^\//, '')));
     if (!file || !fs.existsSync(file)) return new Response('not found', { status: 404 });
     return new Response(fs.readFileSync(file), { headers: { 'content-type': MIME[path.extname(file).slice(1)] || 'application/octet-stream', 'access-control-allow-origin': '*', 'cache-control': 'max-age=31536000' } });
+  });
+  protocol.handle('mind-model', (req) => {
+    const name = path.basename(decodeURIComponent(new URL(req.url).pathname));
+    if (!/^[\w.-]+\.(json|bin)$/.test(name)) return new Response('forbidden', { status: 403 });
+    const file = path.join(modelDir, name);
+    if (!fs.existsSync(file)) return new Response('not found', { status: 404 });
+    return new Response(fs.readFileSync(file), { headers: { 'content-type': name.endsWith('.json') ? 'application/json' : 'application/octet-stream', 'access-control-allow-origin': '*', 'cache-control': 'max-age=31536000' } });
   });
   protocol.handle('mind-local', async (req) => {
     const file = localVideos.get(new URL(req.url).pathname.replace(/^\//, ''));
