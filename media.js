@@ -57,7 +57,13 @@ class Media {
 
   // Copy any files the other folder lacks (used for sync between devices).
   mirrorTo(otherDir) { fs.mkdirSync(otherDir, { recursive: true }); this.names().forEach((n) => { const t = path.join(otherDir, n); if (!fs.existsSync(t)) fs.copyFileSync(path.join(this.dir, n), t); }); }
-  mirrorFrom(otherDir) { if (!fs.existsSync(otherDir)) return; fs.readdirSync(otherDir).filter((f) => /^[\w.-]+$/.test(f)).forEach((n) => { const t = path.join(this.dir, n); if (!fs.existsSync(t)) fs.copyFileSync(path.join(otherDir, n), t); }); }
+  mirrorFrom(otherDir) { // only picture and PDF files with plain names are accepted from a sync folder (nothing else is ever copied in)
+    if (!fs.existsSync(otherDir)) return;
+    fs.readdirSync(otherDir).filter((f) => /^[\w-]+\.(png|jpg|gif|webp|svg|avif|bmp|pdf)$/i.test(f)).forEach((n) => {
+      const t = path.join(this.dir, n), from = path.join(otherDir, n);
+      try { if (!fs.existsSync(t) && fs.statSync(from).isFile() && fs.statSync(from).size < 500e6) fs.copyFileSync(from, t); } catch { /* unreadable file: skip it */ }
+    });
+  }
 }
 
 module.exports = { Media, EXT, MIME, PREFIX };

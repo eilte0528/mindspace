@@ -1,4 +1,4 @@
-# Mindspace
+﻿# Mindspace
 
 A private, local-first desktop app for notes, bookmarks, images and ideas.
 Everything is stored in a SQLite database on your own computer.
@@ -24,17 +24,17 @@ branding or assets.
 - Top of Mind pins, Serendipity (rediscover old items), Moodboards
 - `[[wiki links]]` with backlinks, Markdown preview, related items
 - Trash with 30-day restore, multi-select bulk actions, command palette (`Ctrl+K`)
-- Sync between your devices through a folder you choose (OneDrive, Dropbox…)
+- Sync between your devices through a folder you choose (OneDrive, Dropboxâ€¦)
 - Optional AI summaries/tags with your own Anthropic API key (key stored encrypted)
 - Browser extension (`extension/`) and global quick-save hotkey (`Ctrl+Shift+M`)
 - Daily rolling database backups with automatic recovery
 
 ### PDFs
 
-- Drop PDFs onto the window, or use ✦ → "Add PDF files…" (also in `Ctrl+K` and Import). Mindspace keeps its own copy,
+- Drop PDFs onto the window, or use âœ¦ â†’ "Add PDF filesâ€¦" (also in `Ctrl+K` and Import). Mindspace keeps its own copy,
   stored once by content, so moving or deleting the original never breaks anything
 - Each PDF gets its first page as a cover, page count, author, a summary and searchable text. Scanned PDFs (pictures of
-  pages) are read with OCR. Invoices, research papers, résumés and books (ISBN) are recognised and filed for you
+  pages) are read with OCR. Invoices, research papers, rÃ©sumÃ©s and books (ISBN) are recognised and filed for you
 - A link to a PDF is downloaded and kept as a real PDF
 - Built-in reader: page by page, zoom, and Find across the whole file with the matches highlighted. It remembers
   where you stopped. You can also open it in your PDF app, show the file, or save a copy
@@ -52,7 +52,7 @@ Everything runs on your computer; nothing is uploaded.
   all offline. Pictures are filed under People, Reading, Food, Nature & animals or Travel accordingly
 - **Books, QR codes, video players:** ISBN numbers in notes and photos, QR codes decoded from pictures (never opened
   automatically), and screenshots of a video player recognised from their time readout
-- **Quotes:** pasted quotes (`“…” — Author`, `> blockquotes`) are saved as quotes with their author
+- **Quotes:** pasted quotes (`â€œâ€¦â€ â€” Author`, `> blockquotes`) are saved as quotes with their author
 - **Videos:** links to YouTube, Vimeo, TikTok, Twitch, Loom and others (provider, length, channel), plus local video
   files with a thumbnail and length
 - **Colours:** search by colour name, colour codes in notes get swatches, a screen colour picker
@@ -75,7 +75,7 @@ their words and file names. Move any item yourself, edit the keywords and websit
 - **Duplicate guard**: saving a link you already have opens it instead; "Remove duplicate links" cleans up
 - **Tasks hub**: every `- [ ]` checkbox from every note in one list, plus a daily note (`Ctrl+D`)
 
-### Signature features (the ✦ menu)
+### Signature features (the âœ¦ menu)
 
 - **Constellation:** a force-directed map of how your items connect
 - **Mind weather:** streaks, a six-month activity heatmap and your current themes
@@ -108,14 +108,30 @@ backup export includes images but not PDFs, so back that folder up too, or use t
 The database lives at `Documents/Mindspace/mindspace.db`, with daily backups in
 `Documents/Mindspace/backups`. It is never part of this repository.
 
+## Security
+
+Mindspace works offline and keeps your data on your computer. What protects it:
+
+- The window is sandboxed and can only show the app's own page. It cannot be sent to a website, and it has no access to files or programs.
+- Only the app's own window may give commands to the main program; anything else is refused.
+- Links open in your browser only if they are web links (`http` or `https`). Never files, network shares or program links.
+- Files you add are checked by their real type. Network paths, look-alike file names ("clip.mp4#x.exe") and programs are refused.
+- Saved pages, images and PDFs cannot run script, and the page policy blocks scripts, frames and outside connections.
+- The browser-extension port only answers the extension (secret token, right host, extension origin, limited tries, small web-link-only requests).
+- Data from a sync folder or backup file is checked before it is trusted. Web downloads have time and size limits.
+- The packaged app is sealed into one archive with Electron's safety switches set (no "run as Node" mode, no inspect flags, refuses to start if its code is changed).
+- Your Anthropic key (optional) is stored encrypted with Windows' own protection.
+
+Limits: your library is stored as a normal file in Documents/Mindspace (it is not encrypted, so use Windows disk encryption such as BitLocker if others can use your computer), and no software can promise to be unhackable. Please report problems privately.
+
 ## Browser extension
 
 Load the `extension/` folder via `chrome://extensions` (Developer mode), then
-paste the token shown in Mindspace → Settings into the extension popup. The app
+paste the token shown in Mindspace â†’ Settings into the extension popup. The app
 only listens on `127.0.0.1`.
 
 On YouTube the extension adds a **Mindspace** button to the Share popup (and a
-"✦ Mindspace" button beside the video's Share button) that saves the video.
+"âœ¦ Mindspace" button beside the video's Share button) that saves the video.
 There is also a right-click "Save to Mindspace" menu on any page, link or image.
 Browsers don't let other apps add themselves to YouTube's own Share list, so the
 extension does it from inside the page.

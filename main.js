@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, net, shell, nativeTheme, dialog, globalShortcut, clipboard, safeStorage, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, net, shell, nativeTheme, dialog, globalShortcut, clipboard, safeStorage, protocol, session } = require('electron');
 const http = require('http');
 const crypto = require('crypto');
 const path = require('path');
@@ -8,8 +8,74 @@ const { Store } = require('./store');
 const { Media, EXT, MIME } = require('./media');
 const { scan } = require('./importers');
 const ocr = require('./ocr');
-const { pathToFileURL } = require('url');
+const { pathToFileURL, fileURLToPath } = require('url');
 const { parseLd, parseVideo, parsePrice, parseAuthorDate, readingMinutes, videoFromUrl, VIDEO_FILE } = require('./detect-web');
+
+
+/* =====================================================================
+   Security. The window is locked to the app's own page, only that page can talk to the main process,
+   links open in the browser only if they are web links, and nothing from outside is trusted as-is.
+   ===================================================================== */
+const APP_INDEX = path.join(__dirname, 'renderer', 'index.html');
+const fromApp = (url) => { // is this the app's own page (and nothing else)?
+  try { const u = new URL(String(url)); return u.protocol === 'file:' && path.resolve(fileURLToPath(u)).toLowerCase() === path.resolve(APP_INDEX).toLowerCase(); } catch { return false; }
+};
+const trustedEvent = (e) => { const f = e.senderFrame; return !!f && f === e.sender.mainFrame && fromApp(f.url); };
+for (const kind of ['handle', 'on']) { // every command is refused unless it comes from the app's own window
+  const orig = ipcMain[kind].bind(ipcMain);
+  ipcMain[kind] = (channel, fn) => orig(channel, (e, ...args) => {
+    if (!trustedEvent(e)) { if (kind === 'on') { e.returnValue = false; return; } throw new Error('blocked'); }
+    return fn(e, ...args);
+  });
+}
+const httpUrl = (u) => { try { const x = new URL(String(u)); return x.protocol === 'http:' || x.protocol === 'https:' ? x : null; } catch { return null; } };
+function safeOpenExternal(url) { // only web links ever reach the operating system (never file:, smb:, ms-*: or program links)
+  const u = httpUrl(url); if (!u || u.href.length > 4096) return false;
+  shell.openExternal(u.href); return true;
+}
+const isUnc = (p) => /^[\/]{2}/.test(String(p)); // network paths would send the user's Windows login to another computer
+const LOCAL_VIDEO_EXT = new Set(['.mp4', '.webm', '.mov', '.m4v', '.mkv', '.avi']);
+const isLocalVideo = (p) => { // a real, absolute, local video file, judged by its true extension (not by tricks like "a.mp4#x.exe")
+  try { p = String(p); return !isUnc(p) && path.isAbsolute(p) && LOCAL_VIDEO_EXT.has(path.extname(p).toLowerCase()) && fs.statSync(p).isFile(); } catch { return false; }
+};
+const ALLOWED_PERMISSIONS = new Set(['notifications', 'clipboard-sanitized-write', 'fullscreen']);
+app.on('web-contents-created', (_e, wc) => {
+  wc.on('will-navigate', (ev, url) => { if (!fromApp(url)) ev.preventDefault(); }); // the window can never be steered to a website
+  wc.on('will-redirect', (ev) => ev.preventDefault());
+  wc.on('will-attach-webview', (ev) => ev.preventDefault());
+  wc.setWindowOpenHandler(({ url }) => { safeOpenExternal(url); return { action: 'deny' }; });
+  if (app.isPackaged) wc.on('devtools-opened', () => wc.closeDevTools());
+});
+const readCapped = async (res, max, truncate = false) => { // reads a download, giving up (or cutting it off) past `max` bytes
+  if (!res.body) return Buffer.alloc(0);
+  if (!truncate && (+res.headers.get('content-length') || 0) > max) return null;
+  const chunks = []; let n = 0; const rd = res.body.getReader();
+  for (;;) {
+    const { done, value } = await rd.read(); if (done) break;
+    n += value.length; if (n > max) { try { await rd.cancel(); } catch { /* already closed */ } if (truncate) { chunks.push(value.subarray(0, value.length - (n - max))); break; } return null; }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+};
+const FETCH_MS = 25000;
+const UA = { 'user-agent': 'Mozilla/5.0 Mindspace/1.0' };
+// Data arriving from a sync folder or a backup file is checked before the app trusts it.
+const SAFE_IMAGE = /^(mind-media:\/\/f\/[\w.-]+|data:image\/[\w+.-]+;base64,|https?:\/\/)/i;
+function cleanData(d) {
+  if (!d || typeof d !== 'object' || !Array.isArray(d.items)) return null;
+  d.items = d.items.filter((i) => i && typeof i === 'object' && typeof i.id === 'string' && typeof i.type === 'string').map((i) => {
+    if (i.url && !httpUrl(i.url)) delete i.url;
+    if (i.image && !(typeof i.image === 'string' && SAFE_IMAGE.test(i.image))) delete i.image;
+    if (i.pdf && !(i.pdf.file && /^mind-media:\/\/f\/[\w.-]+\.pdf$/i.test(String(i.pdf.file)))) delete i.pdf;
+    if (i.localPath && !isLocalVideo(i.localPath)) delete i.localPath;
+    if (i.color && !/^#[0-9a-f]{3,8}$/i.test(String(i.color))) i.color = null;
+    if (Array.isArray(i.palette)) i.palette = i.palette.filter((c) => /^#[0-9a-f]{3,8}$/i.test(String(c)));
+    return i;
+  });
+  if (d.spaces && !Array.isArray(d.spaces)) delete d.spaces;
+  return d;
+}
+const readJsonFile = (f, max = 1e9) => { if (fs.statSync(f).size > max) throw new Error('file too large'); return JSON.parse(fs.readFileSync(f, 'utf8')); };
 
 // Windows can wrongly judge a frameless window as covered and stop painting it (lists stop loading, updates freeze).
 // Turning that check off keeps the window live whenever it is on screen.
@@ -47,9 +113,8 @@ function createWindow() {
     icon: path.join(__dirname, 'build', 'icon.ico'),
     titleBarStyle: 'hidden',
     titleBarOverlay: { ...themeColors(dark), height: 40 },
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, webviewTag: false, allowRunningInsecureContent: false, navigateOnDragDrop: false },
   });
-  win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 
@@ -57,7 +122,7 @@ ipcMain.handle('db:load', () => store.load());
 ipcMain.handle('db:save', (_e, change) => { store.write(change); return true; });
 ipcMain.on('db:saveSync', (e, change) => { try { store.write(change); e.returnValue = true; } catch { e.returnValue = false; } });
 ipcMain.handle('db:reveal', () => { shell.showItemInFolder(dbFile()); return true; });
-ipcMain.handle('open:external', (_e, url) => /^https?:\/\//.test(url) && shell.openExternal(url));
+ipcMain.handle('open:external', (_e, url) => safeOpenExternal(url));
 ipcMain.handle('theme:set', (_e, mode) => {
   nativeTheme.themeSource = mode;
   try { mainWin()?.setTitleBarOverlay({ ...themeColors(mode === 'dark'), height: 40 }); } catch { /* overlay not available on this platform */ }
@@ -77,18 +142,21 @@ const decode = (s) => s.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/
 // Keep a permanent local copy of a link's thumbnail so it never rots when the website changes.
 async function cacheImage(url) {
   try {
-    const r = await net.fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 Mindspace/1.0' } });
+    if (!httpUrl(url)) return url;
+    const r = await net.fetch(url, { headers: UA, signal: AbortSignal.timeout(FETCH_MS) });
     const type = (r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
     if (!r.ok || !EXT[type]) return url;
-    const buf = Buffer.from(await r.arrayBuffer());
-    return buf.length > 0 && buf.length < 40e6 ? media.put(buf, EXT[type]) : url;
+    const buf = await readCapped(r, 40e6);
+    return buf && buf.length > 0 ? media.put(buf, EXT[type]) : url;
   } catch { return url; }
 }
 
 // Fetch a URL, extract metadata + a clutter-free reader text (the "smart bookmark" pipeline).
 ipcMain.handle('web:fetch', async (_e, url) => {
   try {
-    const res = await net.fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 Mindspace/1.0' } });
+    if (!httpUrl(url)) return { ok: false, error: 'Only web links (http or https) can be saved.' };
+    const res = await net.fetch(url, { headers: UA, signal: AbortSignal.timeout(FETCH_MS) });
+    if (!httpUrl(res.url || url)) return { ok: false, error: 'The link redirected somewhere that is not a web page.' };
     if (!res.ok) return { ok: false, error: `HTTP ${res.status}` }; // never save an error page's text as if it were the link
     const ctype = (res.headers.get('content-type') || '').toLowerCase();
     if (ctype && !/html|xml/.test(ctype)) { // PDFs, images and other files: use a clean title instead of reading binary as text
@@ -96,14 +164,14 @@ ipcMain.handle('web:fetch', async (_e, url) => {
       let name = ''; try { name = decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() || ''); } catch { /* keep host */ }
       const fileKind = ctype.startsWith('image/') ? 'image' : /pdf/.test(ctype) ? 'pdf' : ctype.startsWith('audio/') ? 'audio' : ctype.startsWith('video/') ? 'video' : '';
       let pdfFile = '', pdfSize = 0; // a linked PDF is kept as a real file, so it can never disappear from the web
-      if (fileKind === 'pdf' && (+res.headers.get('content-length') || 0) < 120e6) {
-        const buf = Buffer.from(await res.arrayBuffer());
-        if (buf.length < 120e6 && buf.subarray(0, 1024).includes('%PDF-')) { pdfFile = media.put(buf, 'pdf'); pdfSize = buf.length; }
+      if (fileKind === 'pdf') {
+        const buf = await readCapped(res, 120e6); // never reads more than the limit, even if the server hides the real size
+        if (buf && buf.subarray(0, 1024).includes('%PDF-')) { pdfFile = media.put(buf, 'pdf'); pdfSize = buf.length; }
       }
       return { ok: true, title: name || host, image: fileKind === 'image' ? await cacheImage(url) : '', description: '', site: host, type: '', article: '', product: false,
         fileKind, pdfFile, pdfSize, video: fileKind === 'video' ? { provider: 'Video file', id: name, duration: null } : null };
     }
-    const html = (await res.text()).slice(0, 2_000_000);
+    const html = (await readCapped(res, 2_000_000, true)).toString('utf8');
     const title = meta(html, 'og:title', 'twitter:title') || decode((html.match(/<title[^>]*>([^<]*)/i) || [])[1] || '').trim();
     let image = meta(html, 'og:image', 'twitter:image');
     if (image) { try { image = new URL(image, url).href; } catch {} }
@@ -163,7 +231,7 @@ ipcMain.handle('sync:choose', async () => {
 ipcMain.handle('sync:stop', () => { const s = readSettings(); delete s.syncDir; writeSettings(s); return true; });
 ipcMain.handle('sync:pull', () => {
   try { media.mirrorFrom(path.join(readSettings().syncDir, 'media')); } catch { /* sync folder offline */ }
-  try { return JSON.parse(fs.readFileSync(syncPath(), 'utf8')); } catch { return null; }
+  try { return cleanData(readJsonFile(syncPath())); } catch { return null; }
 });
 ipcMain.handle('sync:push', (_e, data) => {
   const p = syncPath(); if (!p) return false;
@@ -191,7 +259,7 @@ ipcMain.handle('pdf:pick', async () => {
 });
 ipcMain.handle('pdf:add', async (_e, p) => {
   p = String(p || '');
-  if (!/\.pdf$/i.test(p) || !fs.existsSync(p)) return { ok: false, error: 'That is not a PDF file.' };
+  if (!/\.pdf$/i.test(p) || isUnc(p) || !path.isAbsolute(p) || !fs.existsSync(p) || !fs.statSync(p).isFile()) return { ok: false, error: 'That is not a PDF file.' };
   const fd = fs.openSync(p, 'r'), head = Buffer.alloc(1024); const n = fs.readSync(fd, head, 0, 1024, 0); fs.closeSync(fd);
   if (!head.subarray(0, n).includes('%PDF-')) return { ok: false, error: 'That file does not look like a real PDF.' };
   try { return { ok: true, ...(await media.putFile(p, 'pdf')), name: path.basename(p), created: fs.statSync(p).mtimeMs }; } catch (e) { return { ok: false, error: `Could not copy it: ${e.message}` }; }
@@ -220,7 +288,7 @@ ipcMain.handle('video:pick', async () => {
 });
 ipcMain.handle('file:url', (_e, p) => {
   p = String(p);
-  if (!VIDEO_FILE.test(p) || !fs.existsSync(p)) throw new Error('not a video file');
+  if (!isLocalVideo(p)) throw new Error('not a video file');
   const id = crypto.createHash('sha1').update(p).digest('hex').slice(0, 20) + path.extname(p).toLowerCase();
   localVideos.set(id, p);
   return `mind-local://v/${id}`;
@@ -228,7 +296,7 @@ ipcMain.handle('file:url', (_e, p) => {
 // Opening is limited to real video files that exist, so this can never be used to launch a program.
 ipcMain.handle('path:open', async (_e, p) => {
   p = String(p);
-  if (!VIDEO_FILE.test(p) || !fs.existsSync(p)) return 'Video file not found. It may have been moved.';
+  if (!isLocalVideo(p)) return 'Video file not found. It may have been moved.';
   return shell.openPath(p);
 });
 ipcMain.handle('stats:get', () => store.stats());
@@ -253,7 +321,7 @@ ipcMain.handle('export:html', async (_e, { html, name }) => {
 ipcMain.handle('backup:import', async () => {
   const r = await dialog.showOpenDialog({ filters: [{ name: 'JSON', extensions: ['json'] }], properties: ['openFile'] });
   if (r.canceled) return null;
-  try { return JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8')); } catch { return null; }
+  try { return cleanData(readJsonFile(r.filePaths[0])); } catch { return null; }
 });
 
 // Optional AI enrichment, only active when the user supplies their own Anthropic key.
@@ -287,18 +355,36 @@ function startServices() {
     if (!img.isEmpty()) w.webContents.send('quick-save', { image: img.toDataURL() });
     else if (text.trim()) w.webContents.send('quick-save', { text: text.trim() });
   });
-  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type,x-mind-token', 'Access-Control-Allow-Methods': 'POST,OPTIONS' };
+  // Only the browser extension may use this port: right host, extension origin, secret token (compared safely),
+  // limited tries, small JSON bodies, web links only.
+  let fails = 0, lockedUntil = 0;
+  const tokenOk = (given) => { const x = Buffer.from(String(given || '')), y = Buffer.from(getToken()); return x.length === y.length && crypto.timingSafeEqual(x, y); };
   http.createServer((req, res) => {
+    const origin = String(req.headers.origin || '');
+    const corsOk = !origin || /^chrome-extension:\/\/[a-p]{32}$/.test(origin);
+    const cors = corsOk && origin ? { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Headers': 'content-type,x-mind-token', 'Access-Control-Allow-Methods': 'POST,OPTIONS', Vary: 'Origin' } : {};
+    const deny = (code, msg) => { res.writeHead(code, cors); res.end(msg); };
+    if (!/^(127\.0\.0\.1|localhost):47321$/.test(String(req.headers.host || ''))) return deny(403, 'forbidden'); // blocks DNS-rebinding tricks
+    if (!corsOk) return deny(403, 'forbidden'); // websites cannot talk to this port
     if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end(); }
-    if (req.method !== 'POST' || req.url !== '/save' || req.headers['x-mind-token'] !== getToken()) { res.writeHead(403, cors); return res.end('forbidden'); }
-    let body = ''; req.on('data', (c) => { body += c; if (body.length > 1e6) req.destroy(); });
+    if (Date.now() < lockedUntil) return deny(429, 'too many attempts');
+    if (req.method !== 'POST' || req.url !== '/save' || !tokenOk(req.headers['x-mind-token'])) {
+      if (++fails >= 10) { lockedUntil = Date.now() + 60000; fails = 0; }
+      return deny(403, 'forbidden');
+    }
+    fails = 0;
+    if (!/^application\/json/i.test(String(req.headers['content-type'] || ''))) return deny(415, 'json only');
+    let body = '', size = 0, tooBig = false;
+    req.on('data', (c) => { size += c.length; if (size > 1e6) { tooBig = true; return; } body += c; });
     req.on('end', () => {
+      if (tooBig) return deny(413, 'too large');
       try {
         const p = JSON.parse(body); const w = mainWin();
-        if (!w || (typeof p.url !== 'string' && typeof p.selection !== 'string')) throw new Error('bad payload');
-        w.webContents.send('ext-save', { url: String(p.url || ''), title: String(p.title || ''), selection: String(p.selection || '') });
+        const url = typeof p.url === 'string' ? p.url.trim() : '', selection = typeof p.selection === 'string' ? p.selection : '';
+        if (!w || (!url && !selection) || (url && !httpUrl(url)) || url.length > 4096 || selection.length > 200000) throw new Error('bad payload');
+        w.webContents.send('ext-save', { url, title: String(p.title || '').slice(0, 500), selection });
         res.writeHead(200, cors); res.end('ok');
-      } catch { res.writeHead(400, cors); res.end('bad request'); }
+      } catch { deny(400, 'bad request'); }
     });
   }).on('error', () => {}).listen(PORT, '127.0.0.1');
 }
@@ -310,16 +396,21 @@ if (!gotLock) app.quit();
 app.on('second-instance', () => { const w = mainWin(); if (w) { if (w.isMinimized()) w.restore(); w.focus(); } });
 
 if (gotLock) app.whenReady().then(() => { // a second copy must not open the database or create a window while it quits
+  const ses = session.defaultSession; // the app asks for nothing except reminders, copy buttons and full-screen video
+  ses.setPermissionRequestHandler((wc, perm, cb, details) => cb(ALLOWED_PERMISSIONS.has(perm) && fromApp(details.requestingUrl || wc.getURL())));
+  ses.setPermissionCheckHandler((wc, perm, _origin, details) => ALLOWED_PERMISSIONS.has(perm) && fromApp((details && details.requestingUrl) || (wc && wc.getURL()) || ''));
+  ses.setDevicePermissionHandler(() => false);
   media = new Media(path.join(dataDir(), 'media'));
   protocol.handle('mind-media', (req) => {
     const file = media.path(decodeURIComponent(new URL(req.url).pathname.replace(/^\//, '')));
     if (!file || !fs.existsSync(file)) return new Response('not found', { status: 404 });
+    const SAFE = { 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox" }; // even opened directly, a stored file can never run script
     if (/\.pdf$/i.test(file)) { // PDFs can be huge: stream them (with range support) instead of reading them whole
       return net.fetch(pathToFileURL(file).href, { headers: req.headers.get('range') ? { range: req.headers.get('range') } : {} }).then((r) => {
-        const h = new Headers(r.headers); h.set('content-type', 'application/pdf'); h.set('access-control-allow-origin', '*'); return new Response(r.body, { status: r.status, headers: h });
+        const h = new Headers(r.headers); h.set('content-type', 'application/pdf'); h.set('access-control-allow-origin', '*'); Object.entries(SAFE).forEach(([k, v]) => h.set(k, v)); return new Response(r.body, { status: r.status, headers: h });
       });
     }
-    return new Response(fs.readFileSync(file), { headers: { 'content-type': MIME[path.extname(file).slice(1)] || 'application/octet-stream', 'access-control-allow-origin': '*', 'cache-control': 'max-age=31536000' } });
+    return new Response(fs.readFileSync(file), { headers: { ...SAFE, 'content-type': MIME[path.extname(file).slice(1)] || 'application/octet-stream', 'access-control-allow-origin': '*', 'cache-control': 'max-age=31536000' } });
   });
   protocol.handle('mind-pdf', (req) => {
     const rel = path.normalize(decodeURIComponent(new URL(req.url).pathname).replace(/^\/+/, ''));
