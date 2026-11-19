@@ -205,7 +205,8 @@ function visible() {
   } else if (state.view === 'moodboard') list.sort((a, b) => hueOf(a.color) - hueOf(b.color));
   return list;
 }
-const live = () => db.items.filter((i) => !i.trashed);
+const live = () => db.items.filter((i) => !i.trashed && !i.archived); // archived items are out of sight everywhere
+const liveAll = () => db.items.filter((i) => !i.trashed);
 const backlinks = (it) => live().filter((o) => o.id !== it.id && (o.type === 'note' || o.type === 'quote') && o.text.includes(`[[${it.title}]]`));
 
 /* ---------- trash (30-day safety net) ---------- */

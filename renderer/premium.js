@@ -23,13 +23,22 @@ function parseWhen(input) {
   }
   let h = null, mi = 0;
   const tm = s.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/) || s.match(/\b(\d{1,2}):(\d{2})\b/);
-  if (tm) { h = +tm[1]; mi = +(tm[2] || 0); if (tm[3] === 'pm' && h < 12) h += 12; if (tm[3] === 'am' && h === 12) h = 0; if (h > 23 || mi > 59) return null; }
+  if (tm) {
+    h = +tm[1]; mi = +(tm[2] || 0);
+    if (tm[3] && (h < 1 || h > 12)) return null; // "13pm" and "0am" are not times
+    if (tm[3] === 'pm' && h < 12) h += 12; if (tm[3] === 'am' && h === 12) h = 0;
+    if (h > 23 || mi > 59) return null;
+  }
   const d = new Date(now); d.setSeconds(0, 0);
   const iso = s.match(/(\d{4})-(\d{2})-(\d{2})/);
   const md = s.match(new RegExp(`\\b(${MONTHS.map((x) => x.slice(0, 3)).join('|')})[a-z]*\\.?\\s+(\\d{1,2})\\b`));
   let dateSet = true;
-  if (iso) d.setFullYear(+iso[1], +iso[2] - 1, +iso[3]);
-  else if (md) { const mo = MONTHS.findIndex((x) => x.startsWith(md[1])); d.setMonth(mo, +md[2]); if (d < now) d.setFullYear(d.getFullYear() + 1); }
+  if (iso) { d.setFullYear(+iso[1], +iso[2] - 1, +iso[3]); if (d.getMonth() !== +iso[2] - 1 || d.getDate() !== +iso[3]) return null; } // 2026-02-30 is not a date
+  else if (md) {
+    const mo = MONTHS.findIndex((x) => x.startsWith(md[1])), day = +md[2];
+    d.setMonth(mo, day); if (d.getMonth() !== mo) return null; // "feb 30" would roll over into March
+    if (d < now) { d.setFullYear(d.getFullYear() + 1); if (d.getMonth() !== mo) return null; }
+  }
   else if (/\btomorrow\b/.test(s)) d.setDate(d.getDate() + 1);
   else if (/\bnext week\b/.test(s)) d.setDate(d.getDate() + 7);
   else if (/\b(today|tonight)\b/.test(s)) { if (/tonight/.test(s) && h === null) h = 20; }
@@ -45,7 +54,7 @@ function parseWhen(input) {
 }
 function checkReminders() {
   if (!db || !db.items) return;
-  const due = db.items.filter((i) => i.remindAt && !i.reminded && !i.trashed && i.remindAt <= Date.now());
+  const due = db.items.filter((i) => i.remindAt && !i.reminded && !i.trashed && !isSealed(i) && i.remindAt <= Date.now()); // a sealed capsule stays quiet until it opens
   if (!due.length) return;
   due.forEach((it) => {
     it.reminded = true;
@@ -73,7 +82,10 @@ function changeTag(oldName, newName) {
   db.items.forEach((it) => {
     if (!(it.tags || []).includes(oldName) && !(it.manualTags || []).includes(oldName)) return;
     it.tags = map(it.tags); if (it.manualTags) it.manualTags = map(it.manualTags);
-    (it.tagMap ||= {})[oldName] = newName; n++;
+    const tm = (it.tagMap ||= {});
+    delete tm[newName]; // the new name is a real tag again, so it must not be re-mapped
+    Object.keys(tm).forEach((k) => { if (tm[k] === oldName) tm[k] = newName; });
+    tm[oldName] = newName; n++;
   });
   if (n) { if (state.tag === oldName) state.tag = newName || null; persist(); }
   return n;
@@ -158,14 +170,14 @@ try { state.sort = localStorage.getItem('sort') || 'new'; state.size = localStor
 const _visibleSearch = visible;
 visible = function () {
   const v = state.view, find = (list) => (state.query ? list.filter((i) => matches(i, state.query)) : list);
-  if (v === 'archive') return find(live().filter((i) => i.archived)).sort((a, b) => b.archived - a.archived);
+  if (v === 'archive') return find(liveAll().filter((i) => i.archived)).sort((a, b) => b.archived - a.archived);
   if (v === 'later') {
     const f = state.laterFilter, list = find(live().filter((i) => i.later && !i.archived && (f === 'done' ? i.readDone : f === 'unread' ? !i.readDone : true)));
     return list.sort((a, b) => (a.readDone ? 1 : 0) - (b.readDone ? 1 : 0) || (b.later - a.later));
   }
   if (v === 'reminders') return find(live().filter((i) => i.remindAt && !i.archived)).sort((a, b) => a.remindAt - b.remindAt);
   if (v === 'similar') {
-    const src = live().find((i) => i.id === state.similarId); if (!src) return [];
+    const src = liveAll().find((i) => i.id === state.similarId); if (!src) return [];
     const seen = new Set([src.id]), out = [];
     const add = (o) => { if (o && !seen.has(o.id) && !o.archived) { seen.add(o.id); out.push(o); } };
     if (typeof similarTo === 'function') similarTo(src).forEach(add); // pictures that look alike first
@@ -190,7 +202,7 @@ render = function () {
   if (v === 'archive') { f.append(back()); note('Archived items are hidden from Everything and search. Open one and press Unarchive to bring it back.'); }
   if (v === 'reminders') { f.append(back()); note('Items with a reminder, soonest first.'); }
   if (v === 'similar') {
-    const src = live().find((i) => i.id === state.similarId);
+    const src = liveAll().find((i) => i.id === state.similarId);
     f.append(back()); note(src ? `Similar to “${(src.title || src.text || src.type).slice(0, 50)}”` : 'That item is gone.');
   }
   if (v === 'later') {
