@@ -172,7 +172,7 @@ function pdfRows(it) {
 /* =====================================================================
    The in-app reader: page by page, zoom, and Find across the whole file
    ===================================================================== */
-async function openPdfViewer(it, startPage = 0, query = '') {
+async function openPdfViewer(it, startPage = 0, query = '', opts = {}) { // opts.direct: opened straight from a card, so closing goes back to the grid (not to the details)
   const pdf = it.pdf; let lib, doc;
   try { lib = await loadPdfjs(); doc = await openPdfDoc(pdf.file); } catch { return toast('Could not open this PDF. The stored file may be missing.'); }
   const total = doc.numPages; let n = Math.min(Math.max(1, startPage || pdf.lastPage || 1), total), zoom = 0, curScale = 1, token = 0, findToken = 0, task = null, resizeT = 0;
@@ -240,7 +240,7 @@ async function openPdfViewer(it, startPage = 0, query = '') {
   function close() {
     token++; findToken++; try { task && task.cancel(); } catch { /* nothing running */ }
     document.removeEventListener('keydown', onKey, true); removeEventListener('resize', onResize);
-    room.remove(); closePdf(doc); persist(); render(); openItem(it);
+    room.remove(); closePdf(doc); persist(); render(); if (!opts.direct) openItem(it);
   }
   const room = el('div', { id: 'pdfview' },
     el('div', { className: 'pv-bar' }, btn('← Close', 'Close (Esc)', close), el('span', { className: 'pv-title' }, it.title),

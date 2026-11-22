@@ -240,7 +240,7 @@ const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>'
 function mdToHtml(src) {
   const inline = (s) => s.replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
     .replace(/(^|[^*])\*([^*]+)\*/g, '$1<i>$2</i>').replace(/\[\[(.+?)\]\]/g, '<a data-note="$1">$1</a>')
-    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a data-url="$2">$2</a>');
+    .replace(/(^|[\s(])((?:https?:\/\/|www\.)[^\s<)]+)/g, (_m, pre, u) => { const t = u.match(/[.,;:!?]+$/)?.[0] || '', link = u.slice(0, u.length - t.length); return `${pre}<a data-url="${/^www\./i.test(link) ? 'https://' : ''}${link}">${link}</a>${t}`; });
   let out = '', list = false; const close = () => { if (list) { out += '</ul>'; list = false; } };
   for (const [li, raw] of esc(src).split('\n').entries()) {
     let m;
@@ -408,7 +408,7 @@ function render() {
 function highlight(root, q) {
   const words = dateRange(q).rest.split(/\s+/).filter((w) => w.length > 1).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   if (!words.length) return; const re = new RegExp(`(${words.join('|')})`, 'gi');
-  root.querySelectorAll('.card h3,.card p').forEach((n) => { if (re.test(n.textContent)) n.innerHTML = n.textContent.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])).replace(re, '<mark>$1</mark>'); re.lastIndex = 0; });
+  root.querySelectorAll('.card h3,.card p').forEach((n) => { if (!n.querySelector('a.ext-link') && re.test(n.textContent)) n.innerHTML = n.textContent.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])).replace(re, '<mark>$1</mark>'); re.lastIndex = 0; });
 }
 async function newSpace() {
   const v = await ask('New Smart Space', [{ key: 'name', label: 'Name' }, { key: 'rule', label: 'Auto-collect items matching…', hint: 'Keywords, tags, or a date like "this month". Leave empty to use the name.' }], 'Create');

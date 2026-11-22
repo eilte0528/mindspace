@@ -358,3 +358,15 @@ details.ocr pre{white-space:pre-wrap;font:400 12.5px/1.55 ui-monospace,Consolas,
 .tm-row{display:flex;align-items:center;gap:10px;padding:7px 2px;border-bottom:1px solid rgba(120,120,120,.15)}
 .tm-name{flex:1;font-size:14px}
 .tm-row small{opacity:.6}
+
+/* clickable web links */
+.ext-link{color:var(--accent);text-decoration:underline;text-underline-offset:2px;cursor:pointer;word-break:break-all}
+.ext-link:hover{opacity:.8}
+.card .src .ext-link{text-decoration:none;word-break:normal}
+.card .src .ext-link:hover{text-decoration:underline}
+.pm-url{margin:2px 0 12px;font-size:13px;word-break:break-all}
+.pm-links{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:8px 0 10px;font-size:13px}
+.pm-links:empty{display:none}
+.card .info{position:absolute;top:10px;left:10px;width:28px;height:28px;border-radius:50%;background:rgba(255,255,255,.9);color:#000;opacity:0;transition:.15s;font-size:15px;line-height:1}
+.card:hover .info{opacity:1}
+.card.opens-web{cursor:pointer}
