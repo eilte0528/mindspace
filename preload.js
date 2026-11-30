@@ -41,5 +41,4 @@ contextBridge.exposeInMainWorld('mind', {
   importBackup: inv('backup:import'),
   aiEnrich: inv('ai:enrich'),
   onQuickSave: on('quick-save'),
-  onExtSave: on('ext-save'),
 });

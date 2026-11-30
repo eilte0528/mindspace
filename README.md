@@ -26,7 +26,7 @@ branding or assets.
 - Trash with 30-day restore, multi-select bulk actions, command palette (`Ctrl+K`)
 - Sync between your devices through a folder you choose (OneDrive, Dropboxâ€¦)
 - Optional AI summaries/tags with your own Anthropic API key (key stored encrypted)
-- Browser extension (`extension/`) and global quick-save hotkey (`Ctrl+Shift+M`)
+- Global quick-save hotkey (`Ctrl+Shift+M`): saves whatever is on the clipboard
 - Daily rolling database backups with automatic recovery
 
 ### PDFs
@@ -132,24 +132,11 @@ Mindspace works offline and keeps your data on your computer. What protects it:
 - Links open in your browser only if they are web links (`http` or `https`). Never files, network shares or program links.
 - Files you add are checked by their real type. Network paths, look-alike file names ("clip.mp4#x.exe") and programs are refused.
 - Saved pages, images and PDFs cannot run script, and the page policy blocks scripts, frames and outside connections.
-- The browser-extension port only answers the extension (secret token, right host, extension origin, limited tries, small web-link-only requests).
 - Data from a sync folder or backup file is checked before it is trusted. Web downloads have time and size limits.
 - The packaged app is sealed into one archive with Electron's safety switches set (no "run as Node" mode, no inspect flags, refuses to start if its code is changed).
 - Your Anthropic key (optional) is stored encrypted with the system's own protection (Windows data protection, the Mac Keychain, or the Linux keyring).
 
 Limits: your library is stored as a normal file in Documents/Mindspace (it is not encrypted, so use disk encryption such as BitLocker, FileVault or LUKS if others can use your computer), and no software can promise to be unhackable. Please report problems privately.
-
-## Browser extension
-
-Load the `extension/` folder via `chrome://extensions` (Developer mode), then
-paste the token shown in Mindspace â†’ Settings into the extension popup. The app
-only listens on `127.0.0.1`.
-
-On YouTube the extension adds a **Mindspace** button to the Share popup (and a
-"âœ¦ Mindspace" button beside the video's Share button) that saves the video.
-There is also a right-click "Save to Mindspace" menu on any page, link or image.
-Browsers don't let other apps add themselves to YouTube's own Share list, so the
-extension does it from inside the page.
 
 ## License
 

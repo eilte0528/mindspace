@@ -1,5 +1,4 @@
 const { app, BrowserWindow, ipcMain, net, shell, nativeTheme, dialog, globalShortcut, clipboard, safeStorage, protocol, session } = require('electron');
-const http = require('http');
 const crypto = require('crypto');
 const cp = require('child_process');
 const path = require('path');
@@ -224,22 +223,16 @@ ipcMain.handle('web:fetch', async (_e, url) => {
   }
 });
 
-/* ---------- settings (sync folder, encrypted AI key, extension token) ---------- */
+/* ---------- settings (sync folder, encrypted AI key, browser choice) ---------- */
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 const readSettings = () => { try { return JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { return {}; } };
 const writeSettings = (s) => fs.writeFileSync(settingsFile(), JSON.stringify(s));
-const getToken = () => {
-  const s = readSettings();
-  if (!s.token) { s.token = crypto.randomBytes(16).toString('hex'); writeSettings(s); }
-  return s.token;
-};
-const PORT = 47321;
 const syncPath = () => { const d = readSettings().syncDir; return d && path.join(d, 'mindspace-sync.json'); };
 
 ipcMain.handle('settings:get', () => {
   const s = readSettings();
   const b = browserChoice();
-  return { syncDir: s.syncDir || '', hasKey: !!s.aiKey, token: getToken(), port: PORT, dbPath: dbFile(), browser: { mode: b.mode, exe: b.exe, comet: !!cometExe(), custom: s.browserPath || '' } };
+  return { syncDir: s.syncDir || '', hasKey: !!s.aiKey, dbPath: dbFile(), browser: { mode: b.mode, exe: b.exe, comet: !!cometExe(), custom: s.browserPath || '' } };
 });
 ipcMain.handle('settings:setKey', (_e, key) => {
   const s = readSettings();
@@ -383,7 +376,7 @@ ipcMain.handle('ai:enrich', async (_e, { title, text }) => {
   } catch (e) { return { ok: false, error: String(e.message || e) }; }
 });
 
-/* ---------- quick-save hotkey + local endpoint for the browser extension ---------- */
+/* ---------- quick-save hotkey ---------- */
 const mainWin = () => BrowserWindow.getAllWindows()[0];
 function startServices() {
   globalShortcut.register('CommandOrControl+Shift+M', () => {
@@ -393,42 +386,10 @@ function startServices() {
     if (!img.isEmpty()) w.webContents.send('quick-save', { image: img.toDataURL() });
     else if (text.trim()) w.webContents.send('quick-save', { text: text.trim() });
   });
-  // Only the browser extension may use this port: right host, extension origin, secret token (compared safely),
-  // limited tries, small JSON bodies, web links only.
-  let fails = 0, lockedUntil = 0;
-  const tokenOk = (given) => { const x = Buffer.from(String(given || '')), y = Buffer.from(getToken()); return x.length === y.length && crypto.timingSafeEqual(x, y); };
-  http.createServer((req, res) => {
-    const origin = String(req.headers.origin || '');
-    const corsOk = !origin || /^chrome-extension:\/\/[a-p]{32}$/.test(origin);
-    const cors = corsOk && origin ? { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Headers': 'content-type,x-mind-token', 'Access-Control-Allow-Methods': 'POST,OPTIONS', Vary: 'Origin' } : {};
-    const deny = (code, msg) => { res.writeHead(code, cors); res.end(msg); };
-    if (!/^(127\.0\.0\.1|localhost):47321$/.test(String(req.headers.host || ''))) return deny(403, 'forbidden'); // blocks DNS-rebinding tricks
-    if (!corsOk) return deny(403, 'forbidden'); // websites cannot talk to this port
-    if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end(); }
-    if (Date.now() < lockedUntil) return deny(429, 'too many attempts');
-    if (req.method !== 'POST' || req.url !== '/save' || !tokenOk(req.headers['x-mind-token'])) {
-      if (++fails >= 10) { lockedUntil = Date.now() + 60000; fails = 0; }
-      return deny(403, 'forbidden');
-    }
-    fails = 0;
-    if (!/^application\/json/i.test(String(req.headers['content-type'] || ''))) return deny(415, 'json only');
-    let body = '', size = 0, tooBig = false;
-    req.on('data', (c) => { size += c.length; if (size > 1e6) { tooBig = true; return; } body += c; });
-    req.on('end', () => {
-      if (tooBig) return deny(413, 'too large');
-      try {
-        const p = JSON.parse(body); const w = mainWin();
-        const url = typeof p.url === 'string' ? p.url.trim() : '', selection = typeof p.selection === 'string' ? p.selection : '';
-        if (!w || (!url && !selection) || (url && !httpUrl(url)) || url.length > 4096 || selection.length > 200000) throw new Error('bad payload');
-        w.webContents.send('ext-save', { url, title: String(p.title || '').slice(0, 500), selection });
-        res.writeHead(200, cors); res.end('ok');
-      } catch { deny(400, 'bad request'); }
-    });
-  }).on('error', () => {}).listen(PORT, '127.0.0.1');
 }
 
 // One Mindspace at a time: a second launch just brings the first window forward
-// (two instances would fight over the database and the extension port).
+// (two instances would fight over the database).
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 app.on('second-instance', () => { const w = mainWin(); if (w) { if (w.isMinimized()) w.restore(); w.focus(); } });

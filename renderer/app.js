@@ -496,7 +496,7 @@ function openItem(it) {
   modal.append(side); openOverlay(modal);
 }
 
-/* ---------- settings: sync, AI key, extension, backup ---------- */
+/* ---------- settings: sync, AI key, browser, backup ---------- */
 async function openSettings() {
   settings = await window.mind.getSettings();
   const st = await window.mind.getStats();
@@ -522,8 +522,6 @@ async function openSettings() {
           el('option', { value: 'system', selected: settings.browser.mode === 'system' }, 'My default browser'),
           el('option', { value: 'choose', selected: settings.browser.mode === 'custom' }, settings.browser.mode === 'custom' ? `Another browser: ${settings.browser.exe.split(/[\\/]/).pop()}` : 'Another browser…')),
         el('span', { className: 'meta' }, settings.browser.exe ? `Using ${settings.browser.exe}` : 'Using the system default'))),
-    sec('Browser extension', el('p', { className: 'meta' }, `Load the "extension" folder in chrome://extensions (Developer mode), then paste this token into its popup. The app listens on 127.0.0.1:${settings.port} only.`),
-      el('div', { className: 'row' }, el('code', {}, settings.token), btn('Copy', () => { navigator.clipboard.writeText(settings.token); toast('Token copied'); }))),
     sec('Image detection', el('p', { className: 'meta' }, 'Mindspace works out what kind of picture each image is, pulls out its colors, finds similar images, and can read any text inside. All of it happens on this computer; nothing is uploaded.'),
       el('div', { className: 'row' }, el('label', { className: 'row' }, objBox, ' Find people, faces and objects in images (counts only, nobody is identified)'),
         el('label', { className: 'row' }, ocrBox, ' Read text inside images (uses some CPU in the background)'), btn('Re-scan everything', () => { closeModal(); rescanAll(); }))),
@@ -565,11 +563,6 @@ addEventListener('drop', (e) => {
 window.mind.onQuickSave((p) => {
   if (p.image) saveImageData(p.image, 'Clipboard image');
   else if (isUrl(p.text)) saveUrl(p.text); else captureText(p.text);
-});
-window.mind.onExtSave((p) => {
-  if (p.selection) saveNote(p.selection, '', 'quote', { url: p.url, site: p.title });
-  else if (isUrl(p.url)) return saveUrl(p.url);
-  render(); toast('Saved from browser');
 });
 const search = $('#search');
 search.oninput = () => { state.query = search.value; render(); };
