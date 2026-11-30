@@ -2,6 +2,8 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const inv = (c) => (...a) => ipcRenderer.invoke(c, ...a);
 const on = (c) => (cb) => ipcRenderer.on(c, (_e, p) => cb(p));
+// Tells the page which system it runs on (the Mac puts its window buttons on the left, Windows and Linux on the right).
+window.addEventListener('DOMContentLoaded', () => document.documentElement.classList.add('os-' + process.platform));
 
 contextBridge.exposeInMainWorld('mind', {
   load: inv('db:load'),
@@ -14,6 +16,8 @@ contextBridge.exposeInMainWorld('mind', {
   getSettings: inv('settings:get'),
   setKey: inv('settings:setKey'),
   chooseSync: inv('sync:choose'),
+  setBrowser: inv('browser:set'),
+  chooseBrowser: inv('browser:choose'),
   stopSync: inv('sync:stop'),
   syncPull: inv('sync:pull'),
   syncPush: inv('sync:push'),

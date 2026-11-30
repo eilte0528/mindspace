@@ -92,13 +92,28 @@ npm install
 npm start
 ```
 
-## Build the Windows app
+## Build the app
+
+Mindspace runs on Windows, Linux and Mac.
 
 ```bash
-npm run package
+npm run package:win     # dist/Mindspace-win32-x64/Mindspace.exe
+npm run package:linux   # dist/Mindspace-linux-x64/Mindspace
+npm run package:mac     # dist/Mindspace-darwin-arm64/Mindspace.app (Apple chip) and -darwin-x64 (Intel)
 ```
 
-The app is written to `dist/Mindspace-win32-x64/Mindspace.exe`.
+The Linux and Windows apps can be built on any computer. Build the Mac app on a Mac: it has to be signed there,
+or macOS refuses to open it.
+
+To get all three without setting anything up, use GitHub: open the repository's **Actions** tab, pick
+**Build apps** and press **Run workflow**. The finished apps are listed at the bottom of the run as downloads.
+Pushing a version tag (for example `git tag v1.0.1 && git push origin v1.0.1`) builds them too and attaches them
+to a GitHub release.
+
+- **Linux:** unpack `Mindspace-linux-x64.tar.gz` and run `Mindspace` inside it. On Ubuntu 24.04 and later, if it
+  closes at once with a sandbox message, run `sudo chown root Mindspace-linux-x64/chrome-sandbox && sudo chmod 4755 Mindspace-linux-x64/chrome-sandbox` once.
+- **Mac:** unzip and drag `Mindspace.app` to Applications. The app is not signed with an Apple developer
+  account, so the first time, right-click it and choose **Open** (or allow it under System Settings → Privacy & Security).
 
 ## Your data
 
@@ -120,9 +135,9 @@ Mindspace works offline and keeps your data on your computer. What protects it:
 - The browser-extension port only answers the extension (secret token, right host, extension origin, limited tries, small web-link-only requests).
 - Data from a sync folder or backup file is checked before it is trusted. Web downloads have time and size limits.
 - The packaged app is sealed into one archive with Electron's safety switches set (no "run as Node" mode, no inspect flags, refuses to start if its code is changed).
-- Your Anthropic key (optional) is stored encrypted with Windows' own protection.
+- Your Anthropic key (optional) is stored encrypted with the system's own protection (Windows data protection, the Mac Keychain, or the Linux keyring).
 
-Limits: your library is stored as a normal file in Documents/Mindspace (it is not encrypted, so use Windows disk encryption such as BitLocker if others can use your computer), and no software can promise to be unhackable. Please report problems privately.
+Limits: your library is stored as a normal file in Documents/Mindspace (it is not encrypted, so use disk encryption such as BitLocker, FileVault or LUKS if others can use your computer), and no software can promise to be unhackable. Please report problems privately.
 
 ## Browser extension
 

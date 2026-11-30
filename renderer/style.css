@@ -370,3 +370,8 @@ details.ocr pre{white-space:pre-wrap;font:400 12.5px/1.55 ui-monospace,Consolas,
 .card .info{position:absolute;top:10px;left:10px;width:28px;height:28px;border-radius:50%;background:rgba(255,255,255,.9);color:#000;opacity:0;transition:.15s;font-size:15px;line-height:1}
 .card:hover .info{opacity:1}
 .card.opens-web{cursor:pointer}
+
+/* Mac: window buttons sit on the left of the top bar instead of the right */
+.os-darwin #top{padding-left:96px;padding-right:28px}
+.os-darwin .pv-bar{padding-left:96px;padding-right:16px}
+@media(max-width:1000px){.os-darwin #top{padding-left:90px;padding-right:16px}}

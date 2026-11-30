@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, net, shell, nativeTheme, dialog, globalShortcut, clipboard, safeStorage, protocol, session } = require('electron');
 const http = require('http');
 const crypto = require('crypto');
+const cp = require('child_process');
 const path = require('path');
 const fs = require('fs');
 
@@ -29,8 +30,34 @@ for (const kind of ['handle', 'on']) { // every command is refused unless it com
   });
 }
 const httpUrl = (u) => { try { const x = new URL(String(u)); return x.protocol === 'http:' || x.protocol === 'https:' ? x : null; } catch { return null; } };
+// Which browser opens links: Comet when it is installed (the default), the system's default browser, or a program you pick.
+const IS_MAC = process.platform === 'darwin', IS_WIN = process.platform === 'win32';
+const cometExe = () => (IS_WIN
+  ? [path.join(process.env.LOCALAPPDATA || '', 'Perplexity', 'Comet', 'Application', 'comet.exe'), path.join(process.env.ProgramFiles || '', 'Perplexity', 'Comet', 'Application', 'comet.exe')]
+  : IS_MAC ? ['/Applications/Comet.app', path.join(app.getPath('home'), 'Applications', 'Comet.app')] : [])
+  .find((p) => { try { return IS_MAC ? fs.statSync(p).isDirectory() : fs.statSync(p).isFile(); } catch { return false; } }) || '';
+// A browser you pick must be a real program: an .exe on Windows, an .app on a Mac, an executable file on Linux.
+const validExe = (p) => {
+  try {
+    p = String(p || ''); if (isUnc(p) || !path.isAbsolute(p)) return false;
+    const st = fs.statSync(p);
+    if (IS_WIN) return /\.exe$/i.test(p) && st.isFile();
+    if (IS_MAC) return /\.app$/i.test(p) && st.isDirectory();
+    fs.accessSync(p, fs.constants.X_OK); return st.isFile();
+  } catch { return false; }
+};
+function browserChoice() {
+  const s = readSettings(), mode = ['auto', 'system', 'custom'].includes(s.browser) ? s.browser : 'auto';
+  if (mode === 'system') return { mode, exe: '' };
+  if (mode === 'custom' && validExe(s.browserPath)) return { mode, exe: s.browserPath };
+  return { mode: mode === 'custom' ? 'auto' : mode, exe: cometExe() };
+}
 function safeOpenExternal(url) { // only web links ever reach the operating system (never file:, smb:, ms-*: or program links)
   const u = httpUrl(url); if (!u || u.href.length > 4096) return false;
+  const { exe } = browserChoice();
+  if (exe) { // the chosen browser gets the address as its only argument (no shell, so nothing in a link can run as a command)
+    try { const child = IS_MAC ? cp.spawn('/usr/bin/open', ['-a', exe, u.href], { detached: true, stdio: 'ignore' }) : cp.spawn(exe, [u.href], { detached: true, stdio: 'ignore' }); child.on('error', () => shell.openExternal(u.href)); child.unref(); return true; } catch { /* fall back to the system browser */ }
+  }
   shell.openExternal(u.href); return true;
 }
 const isUnc = (p) => /^[\/]{2}/.test(String(p)); // network paths would send the user's Windows login to another computer
@@ -110,9 +137,10 @@ function createWindow() {
   const win = new BrowserWindow({
     width: 1280, height: 860, minWidth: 760, minHeight: 520,
     backgroundColor: dark ? '#111214' : '#F9FAFC', title: 'Mindspace', autoHideMenuBar: true,
-    icon: path.join(__dirname, 'build', 'icon.ico'),
+    icon: path.join(__dirname, 'build', IS_WIN ? 'icon.ico' : 'icon.png'),
     titleBarStyle: 'hidden',
-    titleBarOverlay: { ...themeColors(dark), height: 40 },
+    // Mac keeps its own red/yellow/green buttons (placed inside the top bar); Windows and Linux draw themed controls on the right.
+    ...(IS_MAC ? { trafficLightPosition: { x: 20, y: 24 } } : { titleBarOverlay: { ...themeColors(dark), height: 40 } }),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, webviewTag: false, allowRunningInsecureContent: false, navigateOnDragDrop: false },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
@@ -125,7 +153,7 @@ ipcMain.handle('db:reveal', () => { shell.showItemInFolder(dbFile()); return tru
 ipcMain.handle('open:external', (_e, url) => safeOpenExternal(url));
 ipcMain.handle('theme:set', (_e, mode) => {
   nativeTheme.themeSource = mode;
-  try { mainWin()?.setTitleBarOverlay({ ...themeColors(mode === 'dark'), height: 40 }); } catch { /* overlay not available on this platform */ }
+  try { if (!IS_MAC) mainWin()?.setTitleBarOverlay({ ...themeColors(mode === 'dark'), height: 40 }); } catch { /* overlay not available on this platform */ }
   return true;
 });
 
@@ -210,7 +238,8 @@ const syncPath = () => { const d = readSettings().syncDir; return d && path.join
 
 ipcMain.handle('settings:get', () => {
   const s = readSettings();
-  return { syncDir: s.syncDir || '', hasKey: !!s.aiKey, token: getToken(), port: PORT, dbPath: dbFile() };
+  const b = browserChoice();
+  return { syncDir: s.syncDir || '', hasKey: !!s.aiKey, token: getToken(), port: PORT, dbPath: dbFile(), browser: { mode: b.mode, exe: b.exe, comet: !!cometExe(), custom: s.browserPath || '' } };
 });
 ipcMain.handle('settings:setKey', (_e, key) => {
   const s = readSettings();
@@ -221,6 +250,15 @@ ipcMain.handle('settings:setKey', (_e, key) => {
   }
   writeSettings(s);
   return { ok: true };
+});
+ipcMain.handle('browser:set', (_e, mode) => {
+  if (!['auto', 'system'].includes(mode)) return false;
+  const s = readSettings(); s.browser = mode; writeSettings(s); return true;
+});
+ipcMain.handle('browser:choose', async () => {
+  const r = await dialog.showOpenDialog({ title: 'Choose the browser to open links with', properties: ['openFile'], ...(IS_WIN ? { filters: [{ name: 'Programs', extensions: ['exe'] }] } : IS_MAC ? { defaultPath: '/Applications', filters: [{ name: 'Applications', extensions: ['app'] }] } : { defaultPath: '/usr/bin' }) });
+  if (r.canceled || !validExe(r.filePaths[0])) return false;
+  const s = readSettings(); s.browser = 'custom'; s.browserPath = r.filePaths[0]; writeSettings(s); return true;
 });
 ipcMain.handle('sync:choose', async () => {
   const r = await dialog.showOpenDialog({ title: 'Choose a sync folder (e.g. in OneDrive or Dropbox)', properties: ['openDirectory', 'createDirectory'] });
@@ -441,3 +479,4 @@ if (gotLock) app.whenReady().then(() => { // a second copy must not open the dat
 });
 app.on('will-quit', () => { globalShortcut.unregisterAll(); store?.close(); ocr.stop(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('activate', () => { if (store && !BrowserWindow.getAllWindows().length) createWindow(); }); // Mac: clicking the Dock icon reopens the window
